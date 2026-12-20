@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily Planner: check for due reminders every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

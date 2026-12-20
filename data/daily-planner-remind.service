@@ -1,0 +1,6 @@
+[Unit]
+Description=Daily Planner: send the work-list reminder if one is due
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/daily-planner --remind

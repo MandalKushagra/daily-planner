@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Daily Planner
+Comment=Today's plan and checklist
+Exec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=Office;ProjectManagement;
+Keywords=todo;tasks;checklist;daily;planner;calendar;
+StartupNotify=true
+StartupWMClass=dev.kushagra.DailyPlanner

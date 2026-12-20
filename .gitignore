@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+
+# Your lists and notes live outside this folder (~/.local/share/daily-planner and ~/.config/daily-planner).
+# These lines only guard against a copy ending up here, e.g. with DAILY_PLANNER_HOME pointed at this folder.
+/data/days/
+/data/notes.json
+/config/
+/state/
+*.corrupt-*

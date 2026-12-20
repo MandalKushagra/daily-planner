@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily Planner</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark';</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+
+  <main class="left" id="left">
+    <div class="topbar">
+      <button class="menu-btn" id="menu-btn" type="button" aria-label="Menu" aria-controls="drawer" aria-expanded="false">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+
+    <header class="heading">
+      <div class="eyebrow" id="eyebrow"></div>
+      <h1 class="title" id="title"></h1>
+    </header>
+
+    <ul class="list" id="list" aria-label="Tasks"></ul>
+    <div class="filler" id="filler" aria-hidden="true"></div>
+
+    <div class="popover" id="popover" role="dialog" aria-label="Tags" hidden>
+      <div class="popover-list" id="popover-list"></div>
+      <input class="popover-input" id="popover-input" type="text" maxlength="24" placeholder="New tag" spellcheck="false" autocomplete="off">
+    </div>
+  </main>
+
+  <aside class="right">
+    <div class="summary-top">
+      <div class="status" id="status" role="status"></div>
+      <div class="switch" role="group" aria-label="List">
+        <button class="switch-label" id="mode-work" type="button">Work</button>
+        <button class="toggle" id="mode-toggle" type="button" role="switch" aria-checked="false" aria-label="Personal list"><span></span></button>
+        <button class="switch-label" id="mode-personal" type="button">Personal</button>
+      </div>
+    </div>
+
+    <div class="column">
+      <section class="progress" aria-label="Progress">
+        <div class="ring" aria-hidden="true">
+          <svg viewBox="0 0 120 120">
+            <circle class="ring-track" cx="60" cy="60" r="54"></circle>
+            <circle class="ring-bar" id="ring-bar" cx="60" cy="60" r="54"></circle>
+          </svg>
+          <div class="ring-value"><span id="pct">0</span><small>%</small></div>
+        </div>
+        <div class="details">
+          <div class="details-title">Task complete percentage</div>
+          <dl>
+            <dt>Done</dt><dd id="stat-done">00</dd>
+            <dt>Open</dt><dd id="stat-open">00</dd>
+            <dt>Dropped</dt><dd id="stat-dropped">00</dd>
+            <dt id="stat-remind-label">Next reminder</dt><dd id="stat-remind"></dd>
+          </dl>
+        </div>
+      </section>
+
+      <section class="calendar" aria-label="Calendar">
+        <div class="cal-head">
+          <div class="cal-month" id="cal-month"></div>
+          <button class="chev prev" id="cal-prev" type="button" aria-label="Previous month"></button>
+          <button class="chev next" id="cal-next" type="button" aria-label="Next month"></button>
+          <button class="link cal-today" id="cal-today" type="button">Today</button>
+        </div>
+        <div class="cal-weekdays" id="cal-weekdays" aria-hidden="true"></div>
+        <div class="cal-grid" id="cal-grid"></div>
+      </section>
+
+      <section class="notes" aria-label="Notes">
+        <div class="notes-head">
+          <div class="switch" role="group" aria-label="Notes">
+            <button class="switch-label" id="notes-rough" type="button">Rough</button>
+            <button class="toggle" id="notes-toggle" type="button" role="switch" aria-checked="false" aria-label="Saved notes"><span></span></button>
+            <button class="switch-label" id="notes-saved" type="button">Saved</button>
+          </div>
+          <div class="notes-tools" role="toolbar" aria-label="Formatting">
+            <button class="tool" id="note-wrap" type="button" aria-pressed="true">Wrap</button>
+            <button class="tool bold" id="note-bold" type="button" aria-pressed="false" aria-label="Bold">B</button>
+            <button class="tool italic" id="note-italic" type="button" aria-pressed="false" aria-label="Italic">I</button>
+          </div>
+        </div>
+        <div class="notes-editor" id="notes-editor" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Notes"></div>
+      </section>
+    </div>
+  </aside>
+
+  <div class="scrim" id="scrim"></div>
+
+  <nav class="drawer" id="drawer" aria-label="Menu" aria-hidden="true" inert>
+    <div class="topbar">
+      <button class="menu-btn close" id="close-btn" type="button" aria-label="Close menu"><span></span><span></span></button>
+    </div>
+
+    <section class="drawer-section">
+      <h2 class="drawer-title">Appearance</h2>
+      <div class="setting">
+        <span class="setting-name">Theme</span>
+        <div class="choices" id="theme" role="group" aria-label="Theme">
+          <button type="button" data-theme="dark">Dark</button>
+          <button type="button" data-theme="light">Light</button>
+        </div>
+      </div>
+      <div class="setting">
+        <span class="setting-name">Accent</span>
+        <span class="setting-value" id="accent-name"></span>
+      </div>
+      <div class="swatches" id="accents" role="radiogroup" aria-label="Accent colour"></div>
+      <div class="setting">
+        <span class="setting-name">Size</span>
+        <div class="choices" id="zoom" role="group" aria-label="Text size">
+          <button type="button" data-zoom="-1" aria-label="Smaller">&minus;</button>
+          <span class="setting-value" id="zoom-value">100%</span>
+          <button type="button" data-zoom="1" aria-label="Larger">+</button>
+          <button type="button" data-zoom="0">Reset</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="drawer-section">
+      <h2 class="drawer-title">Reminders</h2>
+      <p class="note">Work list only. The personal list never notifies.</p>
+      <div class="setting">
+        <span class="setting-name">Every</span>
+        <div class="choices" id="every" role="group" aria-label="Remind every">
+          <button type="button" data-hours="0">Off</button>
+          <button type="button" data-hours="1">1h</button>
+          <button type="button" data-hours="2">2h</button>
+          <button type="button" data-hours="3">3h</button>
+          <button type="button" data-hours="4">4h</button>
+          <button type="button" data-hours="5">5h</button>
+        </div>
+      </div>
+      <label class="setting"><span class="setting-name">From</span><select id="from" aria-label="Reminders from"></select></label>
+      <label class="setting"><span class="setting-name">To</span><select id="to" aria-label="Reminders until"></select></label>
+      <div class="setting">
+        <span class="setting-name">Next</span>
+        <span class="setting-value" id="next-reminder"></span>
+        <button class="link" id="send-now" type="button">Send now</button>
+      </div>
+    </section>
+
+    <section class="drawer-section">
+      <h2 class="drawer-title">Shortcuts</h2>
+      <dl class="keys">
+        <dt>Enter</dt><dd>New line</dd>
+        <dt>Tab</dt><dd>Indent</dd>
+        <dt>Shift Tab</dt><dd>Outdent</dd>
+        <dt>Ctrl Enter</dt><dd>Done</dd>
+        <dt>Ctrl D</dt><dd>Drop</dd>
+        <dt>Ctrl T</dt><dd>Tags</dd>
+        <dt>Alt Shift Up / Down</dt><dd>Move</dd>
+        <dt>Ctrl Z / Ctrl Shift Z</dt><dd>Undo / redo</dd>
+        <dt>Ctrl + / Ctrl &minus;</dt><dd>Zoom</dd>
+        <dt>Ctrl 0</dt><dd>Reset zoom</dd>
+        <dt>Ctrl B / Ctrl I</dt><dd>Bold / italic in notes</dd>
+      </dl>
+    </section>
+
+    <section class="drawer-section">
+      <h2 class="drawer-title">Data</h2>
+      <p class="note">Plain JSON: one file per day (lists and rough notes), saved notes in notes.json.</p>
+      <div class="setting">
+        <span class="setting-value path" id="data-dir"></span>
+        <button class="link" id="open-data" type="button">Open</button>
+      </div>
+    </section>
+  </nav>
+
+</div>
+<script src="model.js"></script>
+<script src="bridge.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

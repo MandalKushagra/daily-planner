@@ -1,0 +1,1164 @@
+/*
+ * Daily Planner: UI controller. Renders the day, handles Google Docs style list
+ * editing (Enter, Tab, Shift+Tab, Backspace...), tags, the menu drawer, and
+ * saves through window.Bridge.
+ */
+(function () {
+  'use strict';
+
+  const M = window.Model;
+  const bridge = window.Bridge;
+
+  const SAVE_DELAY = 400;
+  const TYPING_GAP = 1000;
+  const HISTORY_LIMIT = 200;
+  const RING_LENGTH = 2 * Math.PI * 54;
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const CHECK_SVG = '<svg viewBox="0 0 12 12" aria-hidden="true"><path class="tick" d="M2.6 6.2 4.9 8.5 9.4 3.6"/><path class="dash" d="M3 6h6"/></svg>';
+
+  const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+  const ZOOM_STEPS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+  // Ubuntu's accent colours (Yaru); keep in step with ACCENT_COLORS in daily_planner/app.py.
+  const ACCENTS = [
+    ['mono', 'Mono', null], ['orange', 'Orange', '#E95420'], ['bark', 'Bark', '#787859'], ['sage', 'Sage', '#657B69'],
+    ['olive', 'Olive', '#4B8501'], ['viridian', 'Viridian', '#03875B'], ['prussiangreen', 'Prussian green', '#308280'],
+    ['blue', 'Blue', '#0073E5'], ['purple', 'Purple', '#7764D8'], ['magenta', 'Magenta', '#B34CB3'], ['red', 'Red', '#DA3450'],
+  ];
+  const NOTE_TAGS = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', BR: 'br', DIV: 'div', P: 'div' };
+  const NOTE_PLACEHOLDER = { rough: 'Rough notes for this day', saved: 'Notes you keep. The same on every day.' };
+
+  const $ = (id) => document.getElementById(id);
+  const ui = {
+    left: $('left'), list: $('list'), filler: $('filler'), title: $('title'), eyebrow: $('eyebrow'),
+    menuBtn: $('menu-btn'), closeBtn: $('close-btn'), drawer: $('drawer'), scrim: $('scrim'),
+    every: $('every'), from: $('from'), to: $('to'), nextReminder: $('next-reminder'),
+    sendNow: $('send-now'), dataDir: $('data-dir'), openData: $('open-data'),
+    theme: $('theme'), zoom: $('zoom'), zoomValue: $('zoom-value'), accents: $('accents'), accentName: $('accent-name'),
+    notesEditor: $('notes-editor'), notesToggle: $('notes-toggle'), notesRough: $('notes-rough'), notesSaved: $('notes-saved'),
+    noteWrap: $('note-wrap'), noteBold: $('note-bold'), noteItalic: $('note-italic'),
+    workBtn: $('mode-work'), personalBtn: $('mode-personal'), toggle: $('mode-toggle'),
+    calMonth: $('cal-month'), calPrev: $('cal-prev'), calNext: $('cal-next'), calToday: $('cal-today'),
+    calWeekdays: $('cal-weekdays'), calGrid: $('cal-grid'),
+    pct: $('pct'), bar: $('ring-bar'), statDone: $('stat-done'), statOpen: $('stat-open'), statDropped: $('stat-dropped'),
+    statRemind: $('stat-remind'), statRemindLabel: $('stat-remind-label'), status: $('status'),
+    popover: $('popover'), popoverList: $('popover-list'), popoverInput: $('popover-input'),
+  };
+
+  const state = {
+    ready: false,
+    today: null,
+    date: null,
+    mode: 'work',
+    day: null,
+    settings: null,
+    reminder: null,
+    days: [],
+    tags: [],
+    history: {},
+    typing: null,
+    beforeInput: null,
+    lastFocus: null,
+    dirty: false,
+    saveTimer: null,
+    saving: Promise.resolve(),
+    popover: null,
+    drawerOpen: false,
+    drawerReturn: null,
+    month: null, // { year, month } shown in the calendar
+    calendarKey: '',
+    statusTimer: null,
+    systemAccent: 'orange',
+    savedNote: '',
+    noteDirty: false,
+    noteTimer: null,
+    noteSaving: Promise.resolve(),
+  };
+
+  // ---------------------------------------------------------------- helpers
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const isoOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const todayISO = () => isoOf(new Date());
+  function parseISO(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  }
+  function ordinal(n) {
+    const suffix = ['th', 'st', 'nd', 'rd'];
+    const v = n % 100;
+    return n + (suffix[(v - 20) % 10] || suffix[v] || suffix[0]);
+  }
+  function formatTitle(iso) {
+    const d = parseISO(iso);
+    const text = `${MONTHS[d.getMonth()]} ${ordinal(d.getDate())}`;
+    return d.getFullYear() === new Date().getFullYear() ? text : `${text}, ${d.getFullYear()}`;
+  }
+  function node(tag, className, text) {
+    const n = document.createElement(tag);
+    if (className) n.className = className;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  const items = () => state.day.lists[state.mode];
+  const setItems = (next) => { state.day.lists[state.mode] = next; };
+  const findItem = (id) => items()[M.indexOf(items(), id)];
+  const rowFor = (id) => ui.list.querySelector(`.item[data-id="${CSS.escape(id)}"]`);
+  const textFor = (id) => { const row = rowFor(id); return row ? row.querySelector('.text') : null; };
+
+  function ensureItems() {
+    for (const name of ['work', 'personal']) {
+      if (!Array.isArray(state.day.lists[name])) state.day.lists[name] = [];
+      if (!state.day.lists[name].length) state.day.lists[name].push(M.newItem());
+    }
+  }
+
+  /** Text in the top-right status slot; with `ms` it clears itself. */
+  function showStatus(text, ms) {
+    clearTimeout(state.statusTimer);
+    ui.status.textContent = text || '';
+    if (ms) state.statusTimer = setTimeout(() => { ui.status.textContent = ''; }, ms);
+  }
+
+  // ---------------------------------------------------------------- rendering
+
+  function renderAll() {
+    renderHeader();
+    renderSwitch();
+    renderList();
+    renderStats();
+    renderCalendar();
+    if (state.drawerOpen) renderSettings();
+  }
+
+  function renderHeader() {
+    const d = parseISO(state.date);
+    ui.eyebrow.textContent = `${state.mode === 'work' ? 'Work' : 'Personal'} \u00b7 ${WEEKDAYS[d.getDay()]}`;
+    ui.title.textContent = formatTitle(state.date);
+  }
+
+  // ---------------------------------------------------------------- calendar
+
+  /** Counts for a date in the current list: live for the open day, from disk for the rest. */
+  function countsFor(iso) {
+    if (iso === state.date) return M.stats(items());
+    const day = state.days.find((d) => d.date === iso);
+    return day ? day[state.mode] : null;
+  }
+
+  function renderCalendar() {
+    if (!state.month) return;
+    const { year, month } = state.month;
+    ui.calMonth.textContent = `${MONTHS[month]} ${year}`;
+    ui.calWeekdays.replaceChildren(...WEEKDAY_LETTERS.map((l) => node('span', null, l)));
+
+    const frag = document.createDocumentFragment();
+    const first = new Date(year, month, 1).getDay(); // weeks start on Sunday
+    for (let i = 0; i < first; i++) frag.appendChild(node('span', 'cal-blank'));
+    const days = new Date(year, month + 1, 0).getDate();
+    for (let d = 1; d <= days; d++) {
+      const iso = `${year}-${pad(month + 1)}-${pad(d)}`;
+      const counts = countsFor(iso);
+      const cell = node('button', 'cal-day');
+      cell.type = 'button';
+      cell.dataset.date = iso;
+      const weekday = (first + d - 1) % 7;
+      cell.classList.toggle('weekend', weekday === 0 || weekday === 6);
+      cell.classList.toggle('today', iso === state.today);
+      cell.classList.toggle('selected', iso === state.date);
+      cell.classList.toggle('has', !!counts && counts.total + counts.dropped > 0);
+      cell.classList.toggle('complete', !!counts && counts.total > 0 && counts.open === 0);
+      cell.setAttribute('aria-label', `${MONTHS[month]} ${d}${counts && counts.total ? `, ${counts.done} of ${counts.total} done` : ''}`);
+      cell.appendChild(node('span', null, String(d)));
+      frag.appendChild(cell);
+    }
+    ui.calGrid.replaceChildren(frag);
+    state.calendarKey = calendarKey();
+    const t = parseISO(state.today);
+    ui.calToday.classList.toggle('current', state.date === state.today && year === t.getFullYear() && month === t.getMonth());
+  }
+
+  /** What the open day's calendar cell shows; re-render only when it changes. */
+  function calendarKey() {
+    const s = M.stats(items());
+    return `${state.date}|${state.mode}|${s.total + s.dropped > 0}|${s.total > 0 && s.open === 0}`;
+  }
+
+  function showMonth(iso) {
+    const d = parseISO(iso);
+    state.month = { year: d.getFullYear(), month: d.getMonth() };
+  }
+
+  function stepMonth(delta) {
+    const d = new Date(state.month.year, state.month.month + delta, 1);
+    state.month = { year: d.getFullYear(), month: d.getMonth() };
+    renderCalendar();
+  }
+
+  async function refreshOverview() {
+    try {
+      const r = await bridge.call('overview');
+      state.days = r.days;
+      state.tags = r.tags;
+      renderCalendar();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function renderSwitch() {
+    const personal = state.mode === 'personal';
+    ui.toggle.setAttribute('aria-checked', String(personal));
+    ui.workBtn.classList.toggle('on', !personal);
+    ui.personalBtn.classList.toggle('on', personal);
+  }
+
+  function renderList() {
+    const list = items();
+    const dropped = M.droppedFlags(list);
+    const lone = list.length === 1 && list[0].text === '';
+    // Rows whose done/dropped state changed are put back in their old state for one frame,
+    // then switched, so the strike (and the dimming) animates instead of just appearing.
+    const before = new Map();
+    for (const row of ui.list.children) before.set(row.dataset.id, rowState(row));
+    const changed = [];
+    const frag = document.createDocumentFragment();
+    list.forEach((it, i) => {
+      const row = renderItem(it, dropped[i], lone);
+      const old = before.get(it.id);
+      const now = rowState(row);
+      if (old && isStruck(old) !== isStruck(now)) {
+        STATE_CLASSES.forEach((c) => row.classList.toggle(c, old.indexOf(c) !== -1));
+        changed.push([row, now, isStruck(old)]);
+      }
+      frag.appendChild(row);
+    });
+    ui.list.replaceChildren(frag);
+    autosizeAll();
+    if (changed.length) {
+      void ui.list.offsetWidth; // commit the old state before switching
+      for (const [row, now, wasStruck] of changed) {
+        STATE_CLASSES.forEach((c) => row.classList.toggle(c, now.indexOf(c) !== -1));
+        row.classList.toggle('unstriking', wasStruck); // the line wipes away from left to right
+      }
+    }
+  }
+
+  function renderItem(it, dropped, lone) {
+    const row = node('li', 'item');
+    row.dataset.id = it.id;
+    row.dataset.level = String(it.level);
+    const ownDrop = it.tags.indexOf(M.DROPPED) !== -1;
+    row.classList.toggle('done', it.done && !dropped);
+    row.classList.toggle('dropped', dropped);
+    row.classList.toggle('inherited', dropped && !ownDrop);
+
+    const check = node('button', 'check');
+    check.type = 'button';
+    check.tabIndex = -1;
+    check.setAttribute('role', 'checkbox');
+    check.setAttribute('aria-checked', String(it.done && !dropped));
+    check.setAttribute('aria-label', dropped ? (ownDrop ? 'Dropped, click to restore' : 'Dropped') : 'Done');
+    check.innerHTML = CHECK_SVG; // static markup, no user text
+
+    const text = node('textarea', 'text');
+    text.rows = 1;
+    text.spellcheck = false;
+    text.value = it.text;
+    text.setAttribute('aria-label', 'Task');
+    if (lone) text.placeholder = state.mode === 'work' ? 'Add a task' : 'Add something personal';
+    // The strike line is drawn by a see-through copy of the text laid over it, so it can be
+    // revealed from left to right (a text field cannot animate its own line-through).
+    const wrap = node('div', 'text-wrap');
+    const strike = node('div', 'strike', it.text);
+    strike.setAttribute('aria-hidden', 'true');
+    wrap.append(text, strike);
+
+    const tags = node('div', 'tags');
+    for (const name of it.tags) {
+      const tag = node('button', 'tag', name);
+      tag.type = 'button';
+      tag.tabIndex = -1;
+      tags.appendChild(tag);
+    }
+
+    const add = node('button', 'add-tag', '+');
+    add.type = 'button';
+    add.tabIndex = -1;
+    add.setAttribute('aria-label', 'Tags');
+
+    row.append(check, wrap, tags, add);
+    return row;
+  }
+
+  const STATE_CLASSES = ['done', 'dropped', 'inherited'];
+  const rowState = (row) => STATE_CLASSES.filter((c) => row.classList.contains(c));
+  const isStruck = (classes) => classes.indexOf('done') !== -1 || classes.indexOf('dropped') !== -1;
+
+  function autosize(text) {
+    const scroller = ui.left.scrollTop;
+    text.style.height = '0px';
+    text.style.height = text.scrollHeight + 'px';
+    ui.left.scrollTop = scroller;
+  }
+
+  function autosizeAll() {
+    const scroller = ui.left.scrollTop;
+    const texts = Array.from(ui.list.querySelectorAll('.text'));
+    texts.forEach((t) => { t.style.height = '0px'; });
+    const heights = texts.map((t) => t.scrollHeight);
+    texts.forEach((t, i) => { t.style.height = heights[i] + 'px'; });
+    ui.left.scrollTop = scroller;
+  }
+
+  function renderStats() {
+    const s = M.stats(items());
+    ui.pct.textContent = String(s.percent);
+    ui.bar.style.strokeDasharray = String(RING_LENGTH);
+    ui.bar.style.strokeDashoffset = String(RING_LENGTH * (1 - s.percent / 100));
+    ui.statDone.textContent = pad(s.done);
+    ui.statOpen.textContent = pad(s.open);
+    ui.statDropped.textContent = pad(s.dropped);
+    if (state.mode === 'personal') {
+      ui.statRemindLabel.textContent = 'Reminders';
+      ui.statRemind.textContent = 'Off';
+    } else {
+      ui.statRemindLabel.textContent = 'Next reminder';
+      ui.statRemind.textContent = reminderText();
+    }
+    if (state.month && calendarKey() !== state.calendarKey) renderCalendar();
+  }
+
+  function reminderText() {
+    const r = state.reminder;
+    if (!r || !r.enabled) return 'Off';
+    if (!r.scheduled) return 'Not set up';
+    if (!r.next) return '\u2013';
+    return (r.tomorrow ? 'Tomorrow ' : '') + r.next;
+  }
+
+  // ---------------------------------------------------------------- focus
+
+  function currentFocus() {
+    const el = document.activeElement;
+    if (el && el.classList && el.classList.contains('text') && ui.list.contains(el)) {
+      return { id: el.closest('.item').dataset.id, start: el.selectionStart, end: el.selectionEnd };
+    }
+    return state.lastFocus;
+  }
+
+  function focusItem(id, start, end) {
+    const text = textFor(id);
+    if (!text) return;
+    text.focus({ preventScroll: true });
+    const len = text.value.length;
+    const s = Math.max(0, Math.min(start == null ? len : start, len));
+    const e = Math.max(s, Math.min(end == null ? s : end, len));
+    text.setSelectionRange(s, e);
+    state.lastFocus = { id, start: s, end: e };
+    text.closest('.item').scrollIntoView({ block: 'nearest' });
+  }
+
+  function focusEnd() {
+    const list = items();
+    if (list.length) focusItem(list[list.length - 1].id);
+  }
+
+  // ---------------------------------------------------------------- history and changes
+
+  function history() {
+    const key = state.date + ':' + state.mode;
+    return state.history[key] || (state.history[key] = { undo: [], redo: [] });
+  }
+
+  function pushHistory(focus) {
+    const h = history();
+    h.undo.push({ items: M.clone(items()), focus: focus || currentFocus() });
+    if (h.undo.length > HISTORY_LIMIT) h.undo.shift();
+    h.redo.length = 0;
+  }
+
+  function restore(from, to) {
+    if (!from.length) return;
+    to.push({ items: M.clone(items()), focus: currentFocus() });
+    const snap = from.pop();
+    setItems(snap.items);
+    state.typing = null;
+    closePopover(false);
+    renderList();
+    renderStats();
+    scheduleSave();
+    if (snap.focus && findItem(snap.focus.id)) focusItem(snap.focus.id, snap.focus.start, snap.focus.end);
+    else focusEnd();
+  }
+  const undo = () => restore(history().undo, history().redo);
+  const redo = () => restore(history().redo, history().undo);
+
+  /** Apply a structural change from the model (array, or { items, focus }). */
+  function commit(change, focus) {
+    if (!change) return false;
+    const next = Array.isArray(change) ? change : change.items;
+    const where = change.focus ? { id: change.focus.id, start: change.focus.offset, end: change.focus.offset } : focus;
+    pushHistory();
+    setItems(next);
+    state.typing = null;
+    renderList();
+    renderStats();
+    scheduleSave();
+    if (where) focusItem(where.id, where.start, where.end);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- notes
+
+  const noteMode = () => state.settings.notes.mode;
+
+  /** Keep only text, bold, italic and line structure; everything else is unwrapped or dropped. */
+  function cleanNote(html) {
+    const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+    const out = document.createElement('div');
+    (function copy(from, to) {
+      for (const n of Array.from(from.childNodes)) {
+        if (n.nodeType === Node.TEXT_NODE) {
+          to.appendChild(document.createTextNode(n.nodeValue));
+        } else if (n.nodeType === Node.ELEMENT_NODE) {
+          const tag = NOTE_TAGS[n.tagName];
+          if (n.tagName === 'SCRIPT' || n.tagName === 'STYLE') continue;
+          if (!tag) { copy(n, to); continue; }
+          const el = document.createElement(tag);
+          copy(n, el);
+          to.appendChild(el);
+        }
+      }
+    })(doc.body, out);
+    return out.innerHTML;
+  }
+
+  function noteIsBlank() {
+    return !ui.notesEditor.textContent.trim() && ui.notesEditor.querySelectorAll('br, div').length <= 1;
+  }
+
+  function renderNotes() {
+    const mode = noteMode();
+    const saved = mode === 'saved';
+    ui.notesToggle.setAttribute('aria-checked', String(saved));
+    ui.notesRough.classList.toggle('on', !saved);
+    ui.notesSaved.classList.toggle('on', saved);
+    ui.notesEditor.innerHTML = cleanNote(saved ? state.savedNote : state.day.notes);
+    ui.notesEditor.dataset.placeholder = NOTE_PLACEHOLDER[mode];
+    ui.notesEditor.classList.toggle('blank', noteIsBlank());
+    renderNoteTools();
+  }
+
+  function renderNoteTools() {
+    const wrap = state.settings.notes.wrap;
+    ui.notesEditor.classList.toggle('nowrap', !wrap);
+    ui.noteWrap.setAttribute('aria-pressed', String(wrap));
+    const inside = ui.notesEditor.contains(document.getSelection().anchorNode);
+    ui.noteBold.setAttribute('aria-pressed', String(inside && document.queryCommandState('bold')));
+    ui.noteItalic.setAttribute('aria-pressed', String(inside && document.queryCommandState('italic')));
+  }
+
+  function onNoteInput() {
+    const blank = noteIsBlank();
+    ui.notesEditor.classList.toggle('blank', blank);
+    const html = blank ? '' : cleanNote(ui.notesEditor.innerHTML);
+    if (noteMode() === 'saved') {
+      state.savedNote = html;
+      state.noteDirty = true;
+      clearTimeout(state.noteTimer);
+      state.noteTimer = setTimeout(saveNote, SAVE_DELAY);
+    } else {
+      state.day.notes = html;
+      scheduleSave();
+    }
+  }
+
+  function saveNote() {
+    clearTimeout(state.noteTimer);
+    state.noteTimer = null;
+    if (!state.noteDirty) return state.noteSaving;
+    state.noteDirty = false;
+    const html = state.savedNote;
+    state.noteSaving = state.noteSaving
+      .then(() => bridge.call('saveNote', { html }))
+      .catch((err) => {
+        console.error(err);
+        state.noteDirty = true;
+        showStatus('Note not saved, retrying');
+        state.noteTimer = setTimeout(saveNote, 3000);
+      });
+    return state.noteSaving;
+  }
+
+  function format(command) {
+    if (!ui.notesEditor.contains(document.getSelection().anchorNode)) ui.notesEditor.focus();
+    document.execCommand('styleWithCSS', false, false);
+    document.execCommand(command, false, null);
+    renderNoteTools();
+    onNoteInput();
+  }
+
+  function onNoteKeyDown(e) {
+    if (e.isComposing) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    const k = e.key.toLowerCase();
+    if (ctrl && !e.altKey && !e.shiftKey && (k === 'b' || k === 'i')) {
+      e.preventDefault();
+      format(k === 'b' ? 'bold' : 'italic');
+    } else if (ctrl && !e.altKey && k === 'u') {
+      e.preventDefault(); // underline is not one of the note styles
+    } else if (e.key === 'Tab' && !ctrl && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      document.execCommand('insertText', false, '\t');
+    }
+  }
+
+  function onNotePaste(e) {
+    e.preventDefault(); // paste as plain text, so no outside styling comes in
+    const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    if (text) document.execCommand('insertText', false, text);
+  }
+
+  async function setNoteMode(mode) {
+    if (mode === noteMode()) return;
+    await saveSettings({ notes: { mode } });
+    renderNotes();
+  }
+
+  // ---------------------------------------------------------------- saving
+
+  function scheduleSave() {
+    state.dirty = true;
+    clearTimeout(state.saveTimer);
+    state.saveTimer = setTimeout(save, SAVE_DELAY);
+  }
+
+  function save() {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = null;
+    if (!state.dirty || !state.day) return state.saving;
+    state.dirty = false;
+    const day = JSON.parse(JSON.stringify(state.day));
+    state.saving = state.saving
+      .then(() => bridge.call('saveDay', { day }))
+      .then(() => {
+        const entry = { date: day.date, work: M.stats(day.lists.work), personal: M.stats(day.lists.personal) };
+        state.days = state.days.filter((d) => d.date !== day.date).concat(entry);
+        if (ui.status.textContent === 'Not saved, retrying') showStatus('');
+      })
+      .catch((err) => {
+        console.error(err);
+        state.dirty = true;
+        showStatus('Not saved, retrying');
+        clearTimeout(state.saveTimer);
+        state.saveTimer = setTimeout(save, 3000);
+      });
+    return state.saving;
+  }
+
+  const flush = () => Promise.all([save(), saveNote()]);
+
+  // ---------------------------------------------------------------- list editing
+
+  function onBeforeInput(e) {
+    const text = e.target;
+    if (!text.classList || !text.classList.contains('text')) return;
+    if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+      e.preventDefault();
+      if (e.inputType === 'historyUndo') undo(); else redo();
+      return;
+    }
+    state.beforeInput = { id: text.closest('.item').dataset.id, start: text.selectionStart, end: text.selectionEnd };
+  }
+
+  function onInput(e) {
+    const text = e.target;
+    if (!text.classList || !text.classList.contains('text')) return;
+    const id = text.closest('.item').dataset.id;
+    const it = findItem(id);
+    if (!it) return;
+    let value = text.value;
+    if (/[\r\n]/.test(value)) {
+      const at = text.selectionStart;
+      value = value.replace(/\r\n?|\n/g, ' ');
+      text.value = value;
+      text.setSelectionRange(at, at);
+    }
+    if (value === it.text) return;
+    const now = Date.now();
+    if (!state.typing || state.typing.id !== id || now - state.typing.at > TYPING_GAP) {
+      const before = state.beforeInput && state.beforeInput.id === id ? state.beforeInput : null;
+      pushHistory(before);
+    }
+    state.typing = { id, at: now };
+    it.text = value;
+    text.nextElementSibling.textContent = value; // keep the strike copy in step
+    autosize(text);
+    renderStats();
+    scheduleSave();
+  }
+
+  function isSingleLine(text) {
+    const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 20;
+    return text.clientHeight < lineHeight * 1.5;
+  }
+
+  function onKeyDown(e) {
+    const text = e.target;
+    if (!text.classList || !text.classList.contains('text')) return;
+    if (e.isComposing || e.keyCode === 229) return;
+
+    const id = text.closest('.item').dataset.id;
+    const list = items();
+    const i = M.indexOf(list, id);
+    const it = list[i];
+    const start = text.selectionStart;
+    const end = text.selectionEnd;
+    const here = { id, start, end };
+    const ctrl = e.ctrlKey || e.metaKey;
+    const key = e.key;
+    const plain = !ctrl && !e.altKey;
+
+    if (key === 'Enter' && ctrl && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      if (!M.droppedFlags(list)[i]) commit(M.toggleDone(list, id), here);
+      return;
+    }
+    if (key === 'Enter' && plain) {
+      e.preventDefault();
+      if (it.text === '') {
+        if (it.level > 0) commit(M.outdent(list, id), { id, start: 0, end: 0 });
+        return;
+      }
+      commit(M.split(list, id, start, end));
+      return;
+    }
+    if (key === 'Tab' && plain) {
+      e.preventDefault();
+      commit(e.shiftKey ? M.outdent(list, id) : M.indent(list, id), here);
+      return;
+    }
+    if (key === 'Backspace' && plain && !e.shiftKey && start === 0 && end === 0) {
+      if (it.level > 0) {
+        e.preventDefault();
+        commit(M.outdent(list, id), { id, start: 0, end: 0 });
+      } else if (i > 0) {
+        e.preventDefault();
+        commit(M.mergeUp(list, id));
+      }
+      return;
+    }
+    if (key === 'Delete' && plain && !e.shiftKey && start === end && end === text.value.length && i < list.length - 1) {
+      e.preventDefault();
+      commit(M.mergeDown(list, id));
+      return;
+    }
+    if ((key === 'ArrowUp' || key === 'ArrowDown') && e.altKey && e.shiftKey && !ctrl) {
+      e.preventDefault();
+      commit(key === 'ArrowUp' ? M.moveUp(list, id) : M.moveDown(list, id), here);
+      return;
+    }
+    if ((key === 'ArrowUp' || key === 'ArrowDown') && plain && !e.shiftKey) {
+      const up = key === 'ArrowUp';
+      const atEdge = up ? start === 0 && end === 0 : start === end && end === text.value.length;
+      const j = up ? i - 1 : i + 1;
+      if ((atEdge || isSingleLine(text)) && j >= 0 && j < list.length) {
+        e.preventDefault();
+        focusItem(list[j].id, Math.min(start, list[j].text.length));
+      }
+      return;
+    }
+    if (ctrl && !e.altKey && !e.shiftKey && (key === 'd' || key === 'D')) {
+      e.preventDefault();
+      commit(M.toggleTag(list, id, M.DROPPED), here);
+      return;
+    }
+    if (ctrl && !e.altKey && !e.shiftKey && (key === 't' || key === 'T')) {
+      e.preventDefault();
+      openPopover(id);
+    }
+  }
+
+  function onPaste(e) {
+    const text = e.target;
+    if (!text.classList || !text.classList.contains('text')) return;
+    const pasted = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    if (!pasted || !/[\r\n]/.test(pasted)) return; // one line: the text field handles it
+    e.preventDefault();
+    commit(M.paste(items(), text.closest('.item').dataset.id, text.selectionStart, text.selectionEnd, pasted));
+  }
+
+  function onListMouseDown(e) {
+    if (e.target.closest('button')) {
+      e.preventDefault(); // clicking a checkbox or tag keeps the caret where it was
+      return;
+    }
+    const row = e.target.closest('.item');
+    if (row && !e.target.classList.contains('text')) {
+      e.preventDefault();
+      focusItem(row.dataset.id);
+    }
+  }
+
+  function onListClick(e) {
+    const button = e.target.closest('button');
+    const row = button && button.closest('.item');
+    if (!row) return;
+    const id = row.dataset.id;
+    const list = items();
+    const it = findItem(id);
+    if (!it) return;
+    if (button.classList.contains('check')) {
+      if (row.classList.contains('inherited')) return;
+      const focus = currentFocus();
+      if (it.tags.indexOf(M.DROPPED) !== -1) commit(M.toggleTag(list, id, M.DROPPED), focus);
+      else commit(M.toggleDone(list, id), focus);
+    } else if (button.classList.contains('add-tag') || button.classList.contains('tag')) {
+      openPopover(id, button);
+    }
+  }
+
+  // ---------------------------------------------------------------- tag menu
+
+  function openPopover(id, anchor) {
+    if (state.popover && state.popover.id === id) {
+      closePopover(true);
+      return;
+    }
+    closePopover(false);
+    const row = rowFor(id);
+    const it = findItem(id);
+    if (!row || !it) return;
+    state.popover = { id, returnFocus: currentFocus() || { id, start: it.text.length, end: it.text.length } };
+
+    const names = [];
+    for (const name of [M.DROPPED, ...state.tags, ...it.tags]) if (names.indexOf(name) === -1) names.push(name);
+    ui.popoverList.replaceChildren(...names.map((name) => {
+      const opt = node('button', 'opt', name);
+      opt.type = 'button';
+      opt.dataset.tag = name;
+      opt.classList.toggle('on', it.tags.indexOf(name) !== -1);
+      return opt;
+    }));
+    ui.popoverInput.value = '';
+    row.classList.add('menu-open');
+    ui.popover.hidden = false;
+    placePopover(anchor || row.querySelector('.add-tag'));
+    ui.popoverInput.focus();
+  }
+
+  function placePopover(anchor) {
+    const host = ui.left.getBoundingClientRect();
+    const box = anchor.getBoundingClientRect();
+    const width = ui.popover.offsetWidth;
+    const height = ui.popover.offsetHeight;
+    const left = Math.max(8, Math.min(box.right - host.left - width + 4, ui.left.clientWidth - width - 8));
+    let top = box.bottom - host.top + ui.left.scrollTop + 6;
+    if (box.bottom + 6 + height > host.bottom && box.top - host.top - height - 6 > 0) {
+      top = box.top - host.top + ui.left.scrollTop - height - 6;
+    }
+    ui.popover.style.left = left + 'px';
+    ui.popover.style.top = top + 'px';
+  }
+
+  function closePopover(restoreFocus) {
+    if (!state.popover) return;
+    const back = state.popover.returnFocus;
+    state.popover = null;
+    ui.popover.hidden = true;
+    ui.list.querySelectorAll('.menu-open').forEach((n) => n.classList.remove('menu-open'));
+    if (restoreFocus && back) focusItem(back.id, back.start, back.end);
+  }
+
+  function applyTag(name) {
+    if (!state.popover || !name) return;
+    const { id, returnFocus } = state.popover;
+    if (name !== M.DROPPED && state.tags.indexOf(name) === -1) state.tags.push(name);
+    closePopover(false);
+    commit(M.toggleTag(items(), id, name), returnFocus);
+  }
+
+  // ---------------------------------------------------------------- mode, days
+
+  function setMode(mode) {
+    if (mode === state.mode) return;
+    closePopover(false);
+    state.mode = mode;
+    state.typing = null;
+    state.lastFocus = null;
+    renderAll();
+    focusEnd();
+  }
+
+  async function openDate(iso, options) {
+    if (!options || options.flush !== false) await flush();
+    const day = await bridge.call('loadDay', { date: iso });
+    closePopover(false);
+    state.date = iso;
+    state.day = day;
+    state.typing = null;
+    state.lastFocus = null;
+    if (typeof day.notes !== 'string') day.notes = '';
+    ensureItems();
+    // Lists saved before parents followed their sub-points: bring them in line once.
+    const settled = ['work', 'personal'].map((name) => M.completeParents(day.lists[name]));
+    if (settled.some(Boolean)) scheduleSave();
+    showMonth(iso);
+    renderAll();
+    if (noteMode() === 'rough') renderNotes(); // saved notes stay as they are when the day changes
+    focusEnd();
+  }
+
+  async function tick() {
+    // React only when the clock's date changes (midnight, or waking up on a later day).
+    const now = todayISO();
+    if (state.ready && now !== state.clockDay) {
+      state.clockDay = now;
+      const wasToday = state.date === state.today;
+      state.today = now;
+      if (wasToday) await openDate(now);
+      else renderCalendar();
+    }
+    try {
+      state.reminder = await bridge.call('reminderStatus');
+      renderStats();
+      if (state.drawerOpen) renderSettings();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  // ---------------------------------------------------------------- drawer
+
+  function openDrawer() {
+    if (state.drawerOpen) return;
+    closePopover(false);
+    state.drawerReturn = currentFocus();
+    state.drawerOpen = true;
+    renderSettings();
+    ui.drawer.inert = false;
+    ui.drawer.setAttribute('aria-hidden', 'false');
+    ui.drawer.classList.add('open');
+    ui.scrim.classList.add('open');
+    ui.menuBtn.setAttribute('aria-expanded', 'true');
+    ui.closeBtn.focus();
+  }
+
+  function closeDrawer(restoreFocus) {
+    if (!state.drawerOpen) return;
+    state.drawerOpen = false;
+    ui.drawer.classList.remove('open');
+    ui.scrim.classList.remove('open');
+    ui.drawer.setAttribute('aria-hidden', 'true');
+    ui.drawer.inert = true;
+    ui.menuBtn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus !== false) {
+      const back = state.drawerReturn;
+      if (back && findItem(back.id)) focusItem(back.id, back.start, back.end);
+      else focusEnd();
+    }
+  }
+
+  function timeOptions(select, values, current) {
+    const all = values.indexOf(current) === -1 ? values.concat(current).sort() : values;
+    select.replaceChildren(...all.map((v) => {
+      const opt = node('option', null, v);
+      opt.value = v;
+      return opt;
+    }));
+    select.value = current;
+  }
+
+  const HALF_HOURS = [];
+  for (let m = 5 * 60; m <= 23 * 60 + 30; m += 30) HALF_HOURS.push(`${pad(Math.floor(m / 60))}:${pad(m % 60)}`);
+
+  function renderSettings() {
+    const r = state.settings.reminders;
+    for (const b of ui.every.querySelectorAll('button')) {
+      const hours = Number(b.dataset.hours);
+      b.classList.toggle('on', r.enabled ? hours === r.every_hours : hours === 0);
+    }
+    timeOptions(ui.from, HALF_HOURS, r.from);
+    timeOptions(ui.to, HALF_HOURS.concat('23:59'), r.to);
+    ui.from.disabled = ui.to.disabled = !r.enabled;
+    ui.nextReminder.textContent = reminderText();
+    const a = state.settings.appearance;
+    for (const b of ui.theme.querySelectorAll('button')) b.classList.toggle('on', b.dataset.theme === a.theme);
+    ui.zoomValue.textContent = Math.round(a.zoom * 100) + '%';
+    const current = accentId();
+    if (!ui.accents.children.length) {
+      ui.accents.replaceChildren(...ACCENTS.map(([id, name, hex]) => {
+        const b = node('button', 'swatch' + (hex ? '' : ' mono'));
+        b.type = 'button';
+        b.dataset.accent = id;
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-label', name);
+        b.title = name;
+        if (hex) b.style.setProperty('--swatch', hex);
+        return b;
+      }));
+    }
+    for (const b of ui.accents.children) b.setAttribute('aria-checked', String(b.dataset.accent === current));
+    const entry = ACCENTS.find(([id]) => id === current);
+    ui.accentName.textContent = (entry ? entry[1] : '') + (a.accent ? '' : ' (system)');
+  }
+
+  /** The accent in use: the one picked in the menu, else the Ubuntu system accent. */
+  function accentId() {
+    return state.settings.appearance.accent || state.systemAccent || 'orange';
+  }
+
+  /** Merge `patch` (e.g. { appearance: { theme: 'light' } }) into the settings and save them. */
+  async function saveSettings(patch) {
+    const next = {};
+    for (const key of Object.keys(state.settings)) next[key] = Object.assign({}, state.settings[key], patch[key]);
+    state.settings = next;
+    applyAppearance();
+    renderSettings();
+    try {
+      const r = await bridge.call('saveSettings', { settings: next });
+      state.settings = r.settings;
+      state.reminder = r.reminder;
+    } catch (err) {
+      console.error(err);
+      showStatus('Settings not saved', 3000);
+    }
+    applyAppearance();
+    if (state.drawerOpen) renderSettings();
+    renderStats();
+  }
+
+  /** Theme on the page. The window frame and zoom are applied by the Python side when settings are saved. */
+  function applyAppearance() {
+    const root = document.documentElement;
+    root.dataset.theme = state.settings.appearance.theme;
+    const entry = ACCENTS.find(([id]) => id === accentId()) || ACCENTS[1];
+    root.classList.toggle('mono', !entry[2]);
+    if (entry[2]) {
+      root.style.setProperty('--accent', entry[2]);
+      root.style.setProperty('--on-accent', '#ffffff');
+    } else {
+      root.style.removeProperty('--accent');
+      root.style.removeProperty('--on-accent');
+    }
+    if (!bridge.native) root.style.zoom = String(state.settings.appearance.zoom);
+  }
+
+  function zoomBy(direction) {
+    const current = state.settings.appearance.zoom;
+    let next = 1;
+    if (direction > 0) next = ZOOM_STEPS.find((z) => z > current + 0.001) || ZOOM_STEPS[ZOOM_STEPS.length - 1];
+    else if (direction < 0) next = ZOOM_STEPS.slice().reverse().find((z) => z < current - 0.001) || ZOOM_STEPS[0];
+    showStatus(`Zoom ${Math.round(next * 100)}%`, 1500);
+    if (next !== current) saveSettings({ appearance: { zoom: next } });
+  }
+
+  function onZoomKey(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
+    const k = e.key;
+    if (k === '+' || k === '=' || e.code === 'NumpadAdd') zoomBy(1);
+    else if (k === '-' || k === '_' || e.code === 'NumpadSubtract') zoomBy(-1);
+    else if (k === '0' || e.code === 'Numpad0') zoomBy(0);
+    else return false;
+    e.preventDefault();
+    return true;
+  }
+
+  // ---------------------------------------------------------------- wiring
+
+  function wire() {
+    ui.list.addEventListener('beforeinput', onBeforeInput);
+    ui.list.addEventListener('input', onInput);
+    ui.list.addEventListener('keydown', onKeyDown);
+    ui.list.addEventListener('paste', onPaste);
+    ui.list.addEventListener('mousedown', onListMouseDown);
+    ui.list.addEventListener('click', onListClick);
+    ui.list.addEventListener('focusin', (e) => {
+      if (e.target.classList.contains('text')) state.lastFocus = currentFocus();
+    });
+    document.addEventListener('selectionchange', () => {
+      const el = document.activeElement;
+      if (el && el.classList && el.classList.contains('text')) state.lastFocus = currentFocus();
+    });
+
+    ui.filler.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      focusEnd();
+    });
+
+    ui.popoverList.addEventListener('mousedown', (e) => e.preventDefault());
+    ui.popoverList.addEventListener('click', (e) => {
+      const opt = e.target.closest('.opt');
+      if (opt) applyTag(opt.dataset.tag);
+    });
+    ui.popoverInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        applyTag(M.normalizeTag(ui.popoverInput.value));
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closePopover(true);
+      }
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (state.popover && !ui.popover.contains(e.target) && !e.target.closest('.add-tag, .tag')) closePopover(false);
+    }, true);
+
+    ui.menuBtn.addEventListener('click', openDrawer);
+    ui.closeBtn.addEventListener('click', () => closeDrawer());
+    ui.scrim.addEventListener('click', () => closeDrawer());
+
+    ui.calGrid.addEventListener('mousedown', (e) => { if (e.target.closest('.cal-day')) e.preventDefault(); });
+    ui.calGrid.addEventListener('click', (e) => {
+      const cell = e.target.closest('.cal-day');
+      if (cell && cell.dataset.date !== state.date) openDate(cell.dataset.date);
+    });
+    ui.calPrev.addEventListener('click', () => stepMonth(-1));
+    ui.calNext.addEventListener('click', () => stepMonth(1));
+    ui.calToday.addEventListener('click', () => {
+      if (state.date === state.today) {
+        showMonth(state.today);
+        renderCalendar();
+        focusEnd();
+      } else {
+        openDate(state.today);
+      }
+    });
+
+    ui.theme.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-theme]');
+      if (b) saveSettings({ appearance: { theme: b.dataset.theme } });
+    });
+    ui.accents.addEventListener('click', (e) => {
+      const b = e.target.closest('.swatch');
+      if (b) saveSettings({ appearance: { accent: b.dataset.accent } });
+    });
+
+    ui.notesEditor.addEventListener('input', onNoteInput);
+    ui.notesEditor.addEventListener('keydown', onNoteKeyDown);
+    ui.notesEditor.addEventListener('paste', onNotePaste);
+    ui.notesEditor.addEventListener('blur', () => { saveNote(); save(); });
+    document.addEventListener('selectionchange', () => {
+      if (ui.notesEditor.contains(document.getSelection().anchorNode)) renderNoteTools();
+    });
+    for (const b of [ui.noteWrap, ui.noteBold, ui.noteItalic]) b.addEventListener('mousedown', (e) => e.preventDefault());
+    ui.noteBold.addEventListener('click', () => format('bold'));
+    ui.noteItalic.addEventListener('click', () => format('italic'));
+    ui.noteWrap.addEventListener('click', async () => {
+      await saveSettings({ notes: { wrap: !state.settings.notes.wrap } });
+      renderNoteTools();
+    });
+    ui.notesToggle.addEventListener('click', () => setNoteMode(noteMode() === 'rough' ? 'saved' : 'rough'));
+    ui.notesRough.addEventListener('click', () => setNoteMode('rough'));
+    ui.notesSaved.addEventListener('click', () => setNoteMode('saved'));
+    ui.zoom.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-zoom]');
+      if (b) zoomBy(Number(b.dataset.zoom));
+    });
+    let wheelAt = 0;
+    window.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - wheelAt < 150 || !e.deltaY) return;
+      wheelAt = now;
+      zoomBy(e.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
+
+    ui.toggle.addEventListener('click', () => setMode(state.mode === 'work' ? 'personal' : 'work'));
+    ui.workBtn.addEventListener('click', () => setMode('work'));
+    ui.personalBtn.addEventListener('click', () => setMode('personal'));
+
+    ui.every.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-hours]');
+      if (!b) return;
+      const hours = Number(b.dataset.hours);
+      const r = Object.assign({}, state.settings.reminders);
+      if (hours === 0) r.enabled = false;
+      else Object.assign(r, { enabled: true, every_hours: hours });
+      saveSettings({ reminders: r });
+    });
+    ui.from.addEventListener('change', () => saveSettings({ reminders: { from: ui.from.value } }));
+    ui.to.addEventListener('change', () => saveSettings({ reminders: { to: ui.to.value } }));
+    ui.sendNow.addEventListener('click', async () => {
+      ui.sendNow.textContent = 'Sending';
+      try {
+        await flush();
+        const r = await bridge.call('sendReminder');
+        ui.sendNow.textContent = r.result === 'sent' ? 'Sent' : 'Failed';
+      } catch (err) {
+        console.error(err);
+        ui.sendNow.textContent = 'Failed';
+      }
+      setTimeout(() => { ui.sendNow.textContent = 'Send now'; }, 2000);
+    });
+    ui.openData.addEventListener('click', () => bridge.call('openDataFolder').catch((err) => console.error(err)));
+
+    document.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+      if (onZoomKey(e)) return;
+      if (e.key === 'Escape') {
+        if (state.popover) { e.preventDefault(); closePopover(true); return; }
+        if (state.drawerOpen) { e.preventDefault(); closeDrawer(); return; }
+      }
+      const ctrl = e.ctrlKey || e.metaKey;
+      const inList = e.target === document.body || (e.target.classList && e.target.classList.contains('text'));
+      if (!ctrl || e.altKey || !inList) return;
+      if (e.key === 'z' || e.key === 'Z') {
+        e.preventDefault();
+        if (e.shiftKey) redo(); else undo();
+      } else if ((e.key === 'y' || e.key === 'Y') && !e.shiftKey) {
+        e.preventDefault();
+        redo();
+      }
+    });
+
+    let resizeFrame = 0;
+    new ResizeObserver(() => {
+      cancelAnimationFrame(resizeFrame);
+      resizeFrame = requestAnimationFrame(autosizeAll);
+    }).observe(ui.list);
+
+    setInterval(tick, 60 * 1000);
+    window.addEventListener('focus', tick);
+    window.addEventListener('pagehide', flush);
+  }
+
+  async function init() {
+    wire();
+    const boot = await bridge.call('init');
+    state.today = boot.today;
+    state.clockDay = todayISO();
+    state.settings = boot.settings;
+    state.settings.appearance = Object.assign({ theme: 'dark', zoom: 1, accent: null }, state.settings.appearance);
+    state.settings.notes = Object.assign({ wrap: true, mode: 'rough' }, state.settings.notes);
+    state.systemAccent = boot.systemAccent || 'orange';
+    state.savedNote = typeof boot.savedNote === 'string' ? boot.savedNote : '';
+    state.reminder = boot.reminder;
+    state.days = boot.days || [];
+    state.tags = boot.tags || [];
+    ui.dataDir.textContent = boot.dataDir;
+    applyAppearance();
+    await openDate(state.today, { flush: false });
+    renderNotes();
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    autosizeAll();
+    state.ready = true;
+    document.documentElement.classList.add('ready');
+  }
+
+  const started = init().catch((err) => {
+    console.error(err);
+    document.documentElement.classList.add('ready');
+    showStatus('Could not start: ' + err.message);
+  });
+
+  window.app = {
+    flush,
+    ready: () => started,
+    state: () => state,
+  };
+})();

@@ -1,0 +1,378 @@
+// End-to-end UI test: drives ui/index.html in headless Chrome over the DevTools
+// protocol with real key presses, checks the list, and saves screenshots.
+//
+//   node --experimental-websocket tests/ui_e2e.mjs [screenshot-dir]
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const PAGE = pathToFileURL(join(ROOT, 'ui', 'index.html')).href;
+const SHOTS = process.argv[2] || join(tmpdir(), 'daily-planner-shots');
+const TODAY = '2026-11-26';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function startChrome() {
+  const profile = mkdtempSync(join(tmpdir(), 'dt-chrome-'));
+  const proc = spawn(process.env.CHROME || 'google-chrome', [
+    '--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars', '--no-first-run',
+    '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1180,724', 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const ws = await new Promise((ok, fail) => {
+    let log = '';
+    proc.stderr.on('data', (d) => {
+      log += d;
+      const m = log.match(/DevTools listening on (ws:\/\/\S+)/);
+      if (m) ok(m[1]);
+    });
+    proc.on('exit', (code) => fail(new Error('chrome exited ' + code + '\n' + log)));
+    setTimeout(() => fail(new Error('chrome did not start')), 20000);
+  });
+  return { proc, profile, port: new URL(ws).port };
+}
+
+class Page {
+  constructor(url) {
+    this.ws = new WebSocket(url);
+    this.seq = 0;
+    this.waiting = new Map();
+    this.errors = [];
+    this.ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && this.waiting.has(msg.id)) {
+        const { ok, fail } = this.waiting.get(msg.id);
+        this.waiting.delete(msg.id);
+        if (msg.error) fail(new Error(JSON.stringify(msg.error)));
+        else ok(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        this.errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+        this.errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
+      }
+    };
+  }
+  open() { return new Promise((ok, fail) => { this.ws.onopen = ok; this.ws.onerror = fail; }); }
+  send(method, params = {}) {
+    const id = ++this.seq;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((ok, fail) => this.waiting.set(id, { ok, fail }));
+  }
+  async eval(expression) {
+    const r = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  }
+  async load(query) {
+    await this.send('Page.navigate', { url: PAGE + query });
+    for (let i = 0; i < 100; i++) {
+      await sleep(50);
+      const ok = await this.eval('!!(window.app && window.app.state().ready)').catch(() => false);
+      if (ok) return;
+    }
+    throw new Error('app did not become ready');
+  }
+  async key(key, mods = {}) {
+    const KEYS = {
+      Enter: [13, 'Enter', '\r'], Tab: [9, 'Tab'], Backspace: [8, 'Backspace'], Delete: [46, 'Delete'],
+      ArrowUp: [38, 'ArrowUp'], ArrowDown: [40, 'ArrowDown'], Escape: [27, 'Escape'], Home: [36, 'Home'],
+      d: [68, 'KeyD'], z: [90, 'KeyZ'], t: [84, 'KeyT'], '=': [187, 'Equal'], '-': [189, 'Minus'], 0: [48, 'Digit0'],
+      b: [66, 'KeyB'], i: [73, 'KeyI'],
+    };
+    const [vk, code, text] = KEYS[key];
+    const modifiers = (mods.alt ? 1 : 0) | (mods.ctrl ? 2 : 0) | (mods.shift ? 8 : 0);
+    const name = key.length === 1 && mods.shift ? key.toUpperCase() : key;
+    const base = { key: name, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers };
+    const withText = text && !mods.ctrl && !mods.alt;
+    await this.send('Input.dispatchKeyEvent', { ...base, type: withText ? 'keyDown' : 'rawKeyDown', ...(withText ? { text, unmodifiedText: text } : {}) });
+    await this.send('Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
+  }
+  type(text) { return this.send('Input.insertText', { text }); }
+  async click(selector) {
+    const box = await this.eval(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      await this.send('Input.dispatchMouseEvent', { type, x: box[0], y: box[1], button: 'left', clickCount: 1 });
+    }
+  }
+  list(mode = 'work') {
+    return this.eval(`window.app.state().day.lists.${mode}.map(i => [i.level, i.text, i.done, i.tags.join(',')])`);
+  }
+  focused() {
+    return this.eval(`(() => { const t = document.activeElement; return t && t.classList.contains('text') ? [t.value, t.selectionStart] : null; })()`);
+  }
+  async shot(name) {
+    const { data } = await this.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(SHOTS, name), Buffer.from(data, 'base64'));
+  }
+}
+
+async function main() {
+  mkdirSync(SHOTS, { recursive: true });
+  const chrome = await startChrome();
+  let page;
+  try {
+    const target = await (await fetch(`http://127.0.0.1:${chrome.port}/json/new?about:blank`, { method: 'PUT' })).json();
+    page = new Page(target.webSocketDebuggerUrl);
+    await page.open();
+    await page.send('Runtime.enable');
+    await page.send('Page.enable');
+
+    // ---- typing a day from scratch
+    await page.load(`?today=${TODAY}`);
+    assert.deepEqual(await page.eval('document.getElementById("title").textContent'), 'November 26th');
+    assert.deepEqual(await page.eval('document.getElementById("eyebrow").textContent'), 'Work \u00b7 Thursday');
+    await page.type('Write notes'); await page.key('Enter');
+    await page.type('Release checklist'); await page.key('Enter');
+    await page.key('Tab');
+    await page.type('run the test suite'); await page.key('Enter');
+    await page.type('email ops'); await page.key('Enter');
+    await page.key('Tab', { shift: true });
+    await page.type('Alerts -> what to do?'); await page.key('Enter');
+    await page.type('Old report'); await page.key('Enter');
+    await page.type('Schedule team review');
+    assert.deepEqual((await page.list()).map((r) => r.slice(0, 2)), [
+      [0, 'Write notes'], [0, 'Release checklist'], [1, 'run the test suite'], [1, 'email ops'],
+      [0, 'Alerts -> what to do?'], [0, 'Old report'], [0, 'Schedule team review'],
+    ]);
+
+    // Enter on an empty sub-point outdents it, like Google Docs
+    await page.key('Enter'); await page.key('Tab'); await page.key('Enter');
+    assert.deepEqual((await page.list()).at(-1).slice(0, 2), [0, '']);
+    await page.key('Backspace');
+    assert.equal((await page.list()).length, 7, 'Backspace on the empty last line removes it');
+    assert.deepEqual(await page.focused(), ['Schedule team review', 20]);
+
+    // arrows move between lines; Ctrl+Enter marks done (and checks sub-points)
+    for (let i = 0; i < 6; i++) await page.key('ArrowUp');
+    assert.deepEqual((await page.focused())[0], 'Write notes');
+    await page.key('Enter', { ctrl: true });
+    await page.key('ArrowDown');
+    await page.key('Enter', { ctrl: true });
+    let rows = await page.list();
+    assert.deepEqual(rows.slice(0, 4).map((r) => r[2]), [true, true, true, true]);
+    const strikeAnimations = () => page.eval(`document.getAnimations().filter(a => a.transitionProperty === 'clip-path').length`);
+    assert.ok(await strikeAnimations() >= 3, 'the strike animates on the parent and its sub-points');
+    await sleep(550);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('.item.done .strike')].map(s => getComputedStyle(s).clipPath)`),
+      ['inset(0px)', 'inset(0px)', 'inset(0px)', 'inset(0px)'], 'done lines end fully struck');
+    assert.equal(await page.eval(`getComputedStyle(document.querySelector('.item.done .strike')).textDecorationLine`), 'line-through');
+    await page.key('Enter', { ctrl: true });
+    rows = await page.list();
+    assert.deepEqual(rows.slice(1, 4).map((r) => r[2]), [false, true, true], 'unchecking leaves sub-points');
+    assert.equal(await page.eval(`document.querySelector('.item:nth-child(2)').className`), 'item unstriking', 'the strike wipes away');
+    assert.ok(await strikeAnimations() >= 1);
+
+    // checking the last open sub-point completes the parent; unchecking one reopens it
+    await page.key('ArrowDown');
+    await page.key('Enter', { ctrl: true });
+    assert.deepEqual((await page.list()).slice(1, 4).map((r) => r[2]), [false, false, true]);
+    await page.key('Enter', { ctrl: true });
+    assert.deepEqual((await page.list()).slice(1, 4).map((r) => r[2]), [true, true, true], 'parent completed');
+    await page.click('.item:nth-child(4) .check');
+    assert.deepEqual((await page.list()).slice(1, 4).map((r) => r[2]), [false, true, false], 'parent reopened');
+    await page.click('.item:nth-child(4) .check');
+    await page.key('ArrowUp');
+    await page.key('Enter', { ctrl: true });
+    assert.deepEqual((await page.list()).slice(1, 4).map((r) => r[2]), [false, true, true]);
+
+    // Ctrl+D drops; the ring ignores dropped tasks
+    for (let i = 0; i < 4; i++) await page.key('ArrowDown');
+    assert.deepEqual((await page.focused())[0], 'Old report');
+    await page.key('d', { ctrl: true });
+    assert.deepEqual((await page.list())[5][3], 'dropped');
+    assert.equal(await page.eval('document.getElementById("pct").textContent'), '50'); // 3 of 6
+    assert.equal(await page.eval('document.getElementById("stat-dropped").textContent'), '01');
+
+    // undo / redo
+    await page.key('z', { ctrl: true });
+    assert.equal((await page.list())[5][3], '');
+    await page.key('z', { ctrl: true, shift: true });
+    assert.equal((await page.list())[5][3], 'dropped');
+
+    // Backspace at the start of a sub-point outdents it; undo puts it back
+    await page.key('ArrowUp'); await page.key('ArrowUp');
+    assert.deepEqual(await page.focused(), ['email ops', 9]);
+    await page.key('Home');
+    await page.key('Backspace');
+    assert.deepEqual((await page.list())[3].slice(0, 2), [0, 'email ops']);
+    await page.key('z', { ctrl: true });
+    assert.deepEqual((await page.list())[3].slice(0, 2), [1, 'email ops']);
+
+    // split in the middle, join back with Backspace
+    await page.eval(`(() => { const t = [...document.querySelectorAll('.text')].at(-1); t.focus(); t.setSelectionRange(9, 9); })()`);
+    await page.key('Enter');
+    assert.deepEqual((await page.list()).slice(-2).map((r) => r[1]), ['Schedule ', 'team review']);
+    await page.key('Backspace');
+    assert.deepEqual((await page.list()).at(-1)[1], 'Schedule team review');
+    assert.deepEqual(await page.focused(), ['Schedule team review', 9]);
+
+    // typing in the middle, then undo restores the words in one step
+    await page.type('urgent ');
+    assert.equal((await page.list()).at(-1)[1], 'Schedule urgent team review');
+    await page.key('z', { ctrl: true });
+    assert.equal((await page.list()).at(-1)[1], 'Schedule team review');
+
+    // Alt+Shift+Up moves a line above its sibling
+    await page.key('ArrowUp', { alt: true, shift: true });
+    assert.deepEqual((await page.list()).slice(-2).map((r) => r[1]), ['Schedule team review', 'Old report']);
+
+    // multi-line paste
+    await page.eval(`(() => { const t = [...document.querySelectorAll('.text')].at(-1); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+      const dt = new DataTransfer(); dt.setData('text/plain', '\\n- [ ] one\\n  - [x] two\\n- three');
+      t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+    assert.deepEqual((await page.list()).slice(-4).map((r) => r.slice(0, 3)), [
+      [0, 'Old report', false], [0, 'one', false], [1, 'two', true], [0, 'three', false],
+    ]);
+
+    // tag menu: "+" opens it, typing a new tag adds it
+    await page.click('.item:nth-child(2) .add-tag');
+    assert.equal(await page.eval('document.getElementById("popover").hidden'), false);
+    await page.type('Blocked'); await page.key('Enter');
+    assert.equal((await page.list())[1][3], 'blocked');
+    assert.equal(await page.eval('document.getElementById("popover").hidden'), true);
+    assert.deepEqual((await page.focused())[0], 'three', 'the caret goes back where it was');
+
+    // saving reached the (stand-in) bridge
+    await sleep(700);
+    const saved = await page.eval(`window.__standIn.days['${TODAY}'].lists.work.map(i => i.text)`);
+    assert.deepEqual(saved, (await page.list()).map((r) => r[1]));
+
+    // personal switch keeps the lists apart
+    await page.click('#mode-toggle');
+    assert.equal(await page.eval('document.getElementById("eyebrow").textContent'), 'Personal \u00b7 Thursday');
+    assert.equal(await page.eval('document.getElementById("stat-remind").textContent'), 'Off');
+    await page.type('Gym');
+    assert.deepEqual(await page.list('personal'), [[0, 'Gym', false, '']]);
+    await page.click('#mode-work');
+    assert.equal((await page.list()).length, 10);
+
+    // calendar: today is selected and marked as having tasks; other dates open their own day
+    const cell = (iso) => `.cal-day[data-date="${iso}"]`;
+    const classes = (iso) => page.eval(`document.querySelector('${cell(iso)}').className`);
+    assert.equal(await page.eval('document.getElementById("cal-month").textContent'), 'November 2026');
+    assert.match(await classes(TODAY), /today.*selected.*has/);
+    await page.click(cell('2026-11-25'));
+    await sleep(100);
+    assert.equal(await page.eval('document.getElementById("title").textContent'), 'November 25th');
+    assert.deepEqual(await page.list(), [[0, '', false, '']], 'an unused day starts empty');
+    assert.match(await classes('2026-11-25'), /selected/);
+    await page.type('Plan for the 25th');
+    await page.click('#cal-next');
+    assert.equal(await page.eval('document.getElementById("cal-month").textContent'), 'December 2026');
+    await page.click('#cal-today');
+    await sleep(100);
+    assert.equal(await page.eval('document.getElementById("title").textContent'), 'November 26th');
+    assert.equal((await page.list()).length, 10, "today's list is back");
+    assert.match(await classes('2026-11-25'), /has/, 'the 25th now shows a dot');
+    assert.deepEqual(await page.eval(`window.__standIn.days['2026-11-25'].lists.work.map(i => i.text)`), ['Plan for the 25th']);
+
+    // zoom keys
+    await page.key('=', { ctrl: true });
+    await page.key('=', { ctrl: true });
+    assert.equal(await page.eval('window.app.state().settings.appearance.zoom'), 1.25);
+    assert.equal(await page.eval('document.getElementById("status").textContent'), 'Zoom 125%');
+    await page.key('-', { ctrl: true });
+    assert.equal(await page.eval('window.__standIn.settings.appearance.zoom'), 1.1);
+    await page.key('0', { ctrl: true });
+    assert.equal(await page.eval('window.app.state().settings.appearance.zoom'), 1);
+
+    // notes: Rough belongs to the day, Saved is the same on every day
+    const noteText = () => page.eval('document.getElementById("notes-editor").innerText.trim()');
+    await page.click('#notes-editor');
+    await page.type('Call vendor at');
+    await page.key('b', { ctrl: true });
+    await page.type(' 4pm');
+    await page.key('b', { ctrl: true });
+    await page.key('i', { ctrl: true });
+    await page.type(' maybe');
+    assert.equal(await page.eval('document.getElementById("note-italic").getAttribute("aria-pressed")'), 'true');
+    await sleep(600);
+    assert.match(await page.eval(`window.__standIn.days['${TODAY}'].notes`), /^Call vendor at<b> 4pm<\/b><i> maybe<\/i>$/);
+    await page.click('#notes-toggle');
+    assert.equal(await noteText(), '', 'saved notes start empty');
+    await page.click('#notes-editor');
+    await page.type('Team wiki link');
+    await page.click(cell('2026-11-25'));
+    await sleep(150);
+    assert.equal(await noteText(), 'Team wiki link', 'saved notes stay when the day changes');
+    await page.click('#notes-rough');
+    assert.equal(await noteText(), '', "the 25th has its own (empty) rough notes");
+    await page.click('#cal-today');
+    await sleep(150);
+    assert.equal(await noteText(), 'Call vendor at 4pm maybe');
+    assert.equal(await page.eval('window.__standIn.savedNote'), 'Team wiki link');
+    await page.click('#note-wrap');
+    assert.equal(await page.eval('document.getElementById("notes-editor").classList.contains("nowrap")'), true);
+    assert.equal(await page.eval('window.__standIn.settings.notes.wrap'), false);
+    await page.eval(`(() => { const ed = document.getElementById('notes-editor'); ed.focus();
+      const dt = new DataTransfer(); dt.setData('text/html', '<h1 style="color:red">Big</h1><script>x()</script>'); dt.setData('text/plain', ' pasted');
+      ed.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+    assert.doesNotMatch(await page.eval('document.getElementById("notes-editor").innerHTML'), /h1|script|style/, 'paste is plain text');
+    await page.eval(`window.app.state().day.notes = '<img src=x onerror="window.__xss=1">ok<b>b</b>'`);
+    await page.click(cell('2026-11-25'));
+    await page.click('#cal-today');
+    await sleep(150);
+    assert.equal(await page.eval('window.__xss'), undefined, 'stored notes are cleaned before display');
+
+    // drawer: theme switch
+    await page.click('#menu-btn');
+    await sleep(350);
+    assert.equal(await page.eval('document.getElementById("drawer").classList.contains("open")'), true);
+    await page.click('#theme button[data-theme="light"]');
+    assert.equal(await page.eval('document.documentElement.dataset.theme'), 'light');
+    assert.equal(await page.eval('window.__standIn.settings.appearance.theme'), 'light');
+    await page.click('#theme button[data-theme="dark"]');
+    assert.equal(await page.eval('document.documentElement.dataset.theme'), 'dark');
+    assert.equal(await page.eval('document.getElementById("accent-name").textContent'), 'Prussian green (system)');
+    await page.click('#accents .swatch[data-accent="blue"]');
+    assert.equal(await page.eval('window.__standIn.settings.appearance.accent'), 'blue');
+    assert.equal(await page.eval('getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()'), '#0073E5');
+    await sleep(350); // the ring fades to the new colour
+    assert.equal(await page.eval('getComputedStyle(document.getElementById("ring-bar")).stroke'), 'rgb(0, 115, 229)');
+    await page.click('#accents .swatch[data-accent="mono"]');
+    assert.equal(await page.eval('document.documentElement.classList.contains("mono")'), true);
+    await page.key('Escape');
+    assert.equal(await page.eval('document.getElementById("drawer").classList.contains("open")'), false);
+
+    // ---- screenshots with sample data
+    await page.load(`?demo=sample&today=${TODAY}`);
+    await sleep(600);
+    await page.shot('1-main.png');
+    await page.eval(`document.querySelectorAll('.text')[1].focus()`);
+    await page.click('.item:nth-child(2) .add-tag');
+    await sleep(100);
+    await page.shot('2-tags.png');
+    await page.key('Escape');
+    await page.click('#menu-btn');
+    await sleep(500);
+    await page.shot('3-drawer.png');
+    await page.key('Escape');
+    await page.click('#mode-toggle');
+    await sleep(600);
+    await page.shot('4-personal.png');
+    await page.click('.cal-day[data-date="2026-11-12"]');
+    await page.click('#mode-work');
+    await sleep(600);
+    await page.shot('5-other-day.png');
+    await page.load(`?demo=sample&today=${TODAY}&theme=light`);
+    await sleep(600);
+    await page.shot('6-light.png');
+    await page.load(`?today=${TODAY}`);
+    await sleep(600);
+    await page.shot('7-empty.png');
+
+    assert.deepEqual(page.errors, [], 'no errors in the page');
+    console.log(`ui e2e: all checks passed; screenshots in ${SHOTS}`);
+  } finally {
+    chrome.proc.kill();
+    await sleep(200);
+    rmSync(chrome.profile, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
