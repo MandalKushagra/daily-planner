@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import traceback
 from datetime import date
 
@@ -24,7 +26,7 @@ gi.require_version("WebKit", "6.0")
 gi.require_version("JavaScriptCore", "6.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, JavaScriptCore, WebKit  # noqa: E402
 
-from . import paths, reminders, store  # noqa: E402
+from . import freezes, paths, reminders, store  # noqa: E402
 
 SCHEME = "dailyplanner"
 ORIGIN = f"{SCHEME}://app/"
@@ -117,10 +119,16 @@ def _serve(request: WebKit.URISchemeRequest) -> None:
 
 
 class Bridge:
-    """Methods the web UI can call. Each takes a params dict and returns JSON-serialisable data."""
+    """Methods the web UI can call. Each takes a params dict and returns JSON-serialisable data.
+
+    Calls run one at a time, in the order they arrive, on a background thread, so file writes and
+    `systemctl` never hold up the window (a stalled main thread is what makes GNOME show
+    "not responding"). Anything that touches GTK is handed back to the main thread with `on_main`.
+    """
 
     def __init__(self, window: "MainWindow"):
         self._window = window
+        self._queue: queue.Queue = queue.Queue()
         self.methods = {
             "init": self.init,
             "loadDay": lambda p: store.load_day(p.get("date")),
@@ -130,23 +138,24 @@ class Bridge:
             "reminderStatus": lambda p: reminders.status(),
             "sendReminder": lambda p: {"result": reminders.run(force=True)},
             "openDataFolder": self.open_data_folder,
-            "saveNote": self.save_note,
+            "saveNote": lambda p: {"note": store.save_note(p.get("note"))},
+            "deleteNote": lambda p: {"deleted": store.delete_note(p.get("id"))},
+            "copyText": self.copy_text,
         }
+        threading.Thread(target=self._work, name="bridge", daemon=True).start()
+
+    # -- methods (these run on the bridge thread)
 
     def init(self, _params):
         return {
             "today": date.today().isoformat(),
             "settings": store.load_settings(),
-            "systemAccent": system_accent(),
-            "savedNote": store.load_saved_note(),
+            "systemAccent": self._window.system_accent,
+            "notes": store.load_notes(),
             "reminder": reminders.status(),
             "dataDir": paths.display(paths.days_dir()),
             **store.overview(),
         }
-
-    def save_note(self, params):
-        store.save_saved_note(params.get("html"))
-        return {"saved": True}
 
     def save_day(self, params):
         store.save_day(params.get("day"))
@@ -154,14 +163,33 @@ class Bridge:
 
     def save_settings(self, params):
         settings = store.save_settings(params.get("settings"))
-        self._window.apply_appearance(settings["appearance"])
+        on_main(self._window.apply_appearance, settings["appearance"])
         return {"settings": settings, "reminder": reminders.status()}
 
     def open_data_folder(self, _params):
         folder = paths.days_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        Gio.AppInfo.launch_default_for_uri(folder.as_uri(), None)
+        on_main(Gio.AppInfo.launch_default_for_uri, folder.as_uri(), None)
         return {"opened": True}
+
+    def copy_text(self, params):
+        text = params.get("text")
+        if not isinstance(text, str):
+            raise ValueError("text must be a string")
+        on_main(lambda: self._window.get_clipboard().set(text))
+        return {"copied": True}
+
+    # -- dispatch
+
+    def submit(self, raw: str, done) -> None:
+        """Queue one call; `done(reply_json)` is then called on the main thread."""
+        self._queue.put((raw, done))
+
+    def _work(self) -> None:
+        while True:
+            raw, done = self._queue.get()
+            reply = self.handle(raw)
+            on_main(done, reply)
 
     def handle(self, raw: str) -> str:
         try:
@@ -182,6 +210,16 @@ class Bridge:
         return json.dumps(reply, ensure_ascii=False)
 
 
+def on_main(fn, *args) -> None:
+    """Run fn(*args) on the GTK main thread."""
+
+    def run():
+        fn(*args)
+        return False
+
+    GLib.idle_add(run)
+
+
 class MainWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
         super().__init__(application=app, title=paths.APP_NAME)
@@ -191,6 +229,7 @@ class MainWindow(Adw.ApplicationWindow):
         if geometry["maximized"]:
             self.maximize()
 
+        self.system_accent = system_accent()  # read here, on the main thread
         self.bridge = Bridge(self)
         self._closing = False
         self._close_ready = False
@@ -223,19 +262,24 @@ class MainWindow(Adw.ApplicationWindow):
         self.view.load_uri(f"{ORIGIN}index.html?theme={appearance['theme']}")
 
     def apply_appearance(self, appearance: dict) -> None:
-        """Theme for the window frame and page background, and the page zoom."""
+        """Theme for the window frame and page background. Zoom is applied by the page itself
+        (it scales only the task list)."""
         theme = appearance["theme"]
-        self.get_application().set_theme(theme, appearance["accent"] or system_accent())
+        self.get_application().set_theme(theme, appearance["accent"] or self.system_accent)
         color = Gdk.RGBA()
         color.parse(THEME_COLORS[theme][0])
         self.view.set_background_color(color)
-        self.view.set_zoom_level(appearance["zoom"])
 
     # -- bridge
 
     def _on_bridge_message(self, _manager, value, reply) -> bool:
-        payload = self.bridge.handle(value.to_string())
-        reply.return_value(JavaScriptCore.Value.new_string(value.get_context(), payload))
+        context = value.get_context()
+        raw = value.to_string()  # JavaScriptCore values are read here, on the main thread
+
+        def done(payload: str) -> None:
+            reply.return_value(JavaScriptCore.Value.new_string(context, payload))
+
+        self.bridge.submit(raw, done)
         return True
 
     # -- web view policy
@@ -310,6 +354,7 @@ class Application(Adw.Application):
 
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
+        freezes.start()
         _use_sandbox_if_possible()
         self._css = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(

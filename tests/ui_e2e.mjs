@@ -268,18 +268,28 @@ async function main() {
     assert.match(await classes('2026-11-25'), /has/, 'the 25th now shows a dot');
     assert.deepEqual(await page.eval(`window.__standIn.days['2026-11-25'].lists.work.map(i => i.text)`), ['Plan for the 25th']);
 
-    // zoom keys
+    // zoom keys scale the task list only (default 110%)
+    const fontSize = (sel) => page.eval(`parseFloat(getComputedStyle(document.querySelector('${sel}')).fontSize)`);
+    const zoom = () => page.eval('window.app.state().settings.appearance.list_zoom');
+    assert.equal(await zoom(), 1.1);
+    const before = { task: await fontSize('.item .text'), cal: await fontSize('.cal-day'), note: await fontSize('#notes-editor') };
+    assert.ok(Math.abs(before.task - 16.5) < 0.01, 'tasks start at 110% (15px x 1.1)');
     await page.key('=', { ctrl: true });
     await page.key('=', { ctrl: true });
-    assert.equal(await page.eval('window.app.state().settings.appearance.zoom'), 1.25);
-    assert.equal(await page.eval('document.getElementById("status").textContent'), 'Zoom 125%');
+    assert.equal(await zoom(), 1.4);
+    assert.equal(await page.eval('document.getElementById("status").textContent'), 'Tasks 140%');
+    assert.ok(Math.abs(await fontSize('.item .text') - 21) < 0.01, 'task text grew');
+    assert.equal(await fontSize('.cal-day'), before.cal, 'calendar unchanged');
+    assert.equal(await fontSize('#notes-editor'), before.note, 'notes unchanged');
     await page.key('-', { ctrl: true });
-    assert.equal(await page.eval('window.__standIn.settings.appearance.zoom'), 1.1);
+    assert.equal(await page.eval('window.__standIn.settings.appearance.list_zoom'), 1.25);
     await page.key('0', { ctrl: true });
-    assert.equal(await page.eval('window.app.state().settings.appearance.zoom'), 1);
+    assert.equal(await zoom(), 1.1, 'Ctrl 0 goes back to 110%');
 
-    // notes: Rough belongs to the day, Saved is the same on every day
+    // notes: the day's rough notes, and saved notes shown as tiles
     const noteText = () => page.eval('document.getElementById("notes-editor").innerText.trim()');
+    const tiles = () => page.eval(`[...document.querySelectorAll('#note-list .tile')].map(t => (t.classList.contains('open') ? '>' : '') + (t.dataset.action || t.textContent))`);
+    assert.deepEqual(await tiles(), ['>Rough notes', 'add']);
     await page.click('#notes-editor');
     await page.type('Call vendor at');
     await page.key('b', { ctrl: true });
@@ -290,19 +300,73 @@ async function main() {
     assert.equal(await page.eval('document.getElementById("note-italic").getAttribute("aria-pressed")'), 'true');
     await sleep(600);
     assert.match(await page.eval(`window.__standIn.days['${TODAY}'].notes`), /^Call vendor at<b> 4pm<\/b><i> maybe<\/i>$/);
-    await page.click('#notes-toggle');
-    assert.equal(await noteText(), '', 'saved notes start empty');
-    await page.click('#notes-editor');
-    await page.type('Team wiki link');
+
+    // + makes a tile with its title field active; Enter moves on to the note
+    await page.click('#note-list .tile.add');
+    assert.equal(await page.eval('document.activeElement.className'), 'tile-input');
+    assert.equal(await noteText(), '', 'a new note starts empty');
+    await page.type('Team links');
+    await page.key('Enter');
+    assert.equal(await page.eval('document.activeElement.id'), 'notes-editor');
+    await page.type('wiki and dashboards');
+    await sleep(600);
+    assert.deepEqual(await tiles(), ['Rough notes', '>Team links', 'add']);
+    assert.equal(await page.eval('document.getElementById("note-name").textContent'), 'Team links');
+    let stored = await page.eval('window.__standIn.notes.map(n => [n.title, n.html])');
+    assert.deepEqual(stored, [['Team links', 'wiki and dashboards']]);
+
+    // an untouched new tile disappears when you leave it
+    await page.click('#note-list .tile.add');
+    await page.click('#note-list .tile[data-note="rough"]');
+    assert.deepEqual(await tiles(), ['>Rough notes', 'Team links', 'add']);
+
+    // saved notes stay open across days; rough notes are per day
+    await page.click('#note-list .tile:nth-child(2)');
     await page.click(cell('2026-11-25'));
     await sleep(150);
-    assert.equal(await noteText(), 'Team wiki link', 'saved notes stay when the day changes');
-    await page.click('#notes-rough');
-    assert.equal(await noteText(), '', "the 25th has its own (empty) rough notes");
+    assert.equal(await noteText(), 'wiki and dashboards', 'a saved note stays open when the day changes');
+    await page.click('#note-list .tile[data-note="rough"]');
+    assert.equal(await noteText(), '', 'the 25th has its own (empty) rough notes');
     await page.click('#cal-today');
     await sleep(150);
     assert.equal(await noteText(), 'Call vendor at 4pm maybe');
-    assert.equal(await page.eval('window.__standIn.savedNote'), 'Team wiki link');
+
+    // double-click renames; Escape keeps the old title
+    const second = '#note-list .tile:nth-child(2)';
+    const box = await page.eval(`(() => { const r = document.querySelector('${second}').getBoundingClientRect(); return [r.x + 20, r.y + r.height / 2]; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent', { type, x: box[0], y: box[1], button: 'left', clickCount: 1 });
+    }
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent', { type, x: box[0], y: box[1], button: 'left', clickCount: 2 });
+    }
+    assert.equal(await page.eval('document.activeElement.className'), 'tile-input', 'double-click opens the title field');
+    await page.type('Team');
+    await page.key('Escape');
+    assert.deepEqual(await tiles(), ['Rough notes', '>Team links', 'add']);
+    await page.eval(`document.querySelector('${second}').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await page.eval(`document.querySelector('.tile-input').select()`);
+    await page.type('Links');
+    await page.key('Enter');
+    await sleep(600);
+    assert.deepEqual(await tiles(), ['Rough notes', '>Links', 'add']);
+    stored = await page.eval('window.__standIn.notes.map(n => [n.title, n.html])');
+    assert.deepEqual(stored, [['Links', 'wiki and dashboards']], 'renaming keeps the text');
+
+    // copy puts the open note on the clipboard as plain text
+    await page.click('#note-copy');
+    await sleep(100);
+    assert.equal(await page.eval('document.getElementById("status").textContent'), 'Copied');
+
+    // delete needs a second click
+    await page.click('#note-delete');
+    assert.equal(await page.eval('document.getElementById("note-delete").textContent'), 'Confirm');
+    assert.equal((await page.eval('window.__standIn.notes')).length, 1, 'one click does not delete');
+    await page.click('#note-delete');
+    await sleep(100);
+    assert.deepEqual(await tiles(), ['>Rough notes', 'add']);
+    assert.deepEqual(await page.eval('window.__standIn.notes'), []);
+    assert.equal(await page.eval('document.getElementById("note-delete").hidden'), true, 'rough notes cannot be deleted');
     await page.click('#note-wrap');
     assert.equal(await page.eval('document.getElementById("notes-editor").classList.contains("nowrap")'), true);
     assert.equal(await page.eval('window.__standIn.settings.notes.wrap'), false);

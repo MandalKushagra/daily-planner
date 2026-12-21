@@ -30,16 +30,21 @@
     const sample = query.get('demo') === 'sample';
     const db = {
       days: sample ? sampleDays(today) : {},
-      savedNote: sample ? '<b>Links</b><div>Staging dashboard, team wiki</div><div><i>Standup at 10:30</i></div>' : '',
+      notes: sample ? [
+        { id: 'n1', title: 'Links', html: '<b>Team</b><div>Staging dashboard, team wiki, on-call sheet</div>' },
+        { id: 'n2', title: 'Useful commands', html: '<div>git log --oneline -20</div><div>journalctl --user -u my.service -n 50</div>' },
+        { id: 'n3', title: 'Standup', html: '<div><i>Every day at 10:30</i></div>' },
+      ] : [],
       settings: {
         reminders: { enabled: true, every_hours: 3, from: '10:00', to: '19:00' },
         appearance: {
           theme: query.get('theme') === 'light' ? 'light' : 'dark',
-          zoom: Number(query.get('zoom')) || 1,
+          list_zoom: Number(query.get('zoom')) || 1.1,
           accent: query.get('accent') || null,
         },
-        notes: { wrap: true, mode: 'rough' },
+        notes: { wrap: true },
       },
+      copied: null,
       saves: 0,
     };
     window.__standIn = db;
@@ -55,12 +60,19 @@
     };
     const methods = {
       init: () => ({
-        today, settings: copy(db.settings), systemAccent: 'prussiangreen', savedNote: db.savedNote,
+        today, settings: copy(db.settings), systemAccent: 'prussiangreen', notes: copy(db.notes),
         reminder: reminder(), dataDir: '~/.local/share/daily-planner/days', ...overview(),
       }),
       loadDay: (p) => copy(db.days[p.date] || blankDay(p.date)),
       saveDay: (p) => { db.days[p.day.date] = copy(p.day); db.saves++; return { saved: true }; },
-      saveNote: (p) => { db.savedNote = p.html; return { saved: true }; },
+      saveNote: (p) => {
+        const note = copy(p.note);
+        const i = db.notes.findIndex((n) => n.id === note.id);
+        if (i === -1) db.notes.push(note); else db.notes[i] = note;
+        return { note };
+      },
+      deleteNote: (p) => { const n = db.notes.length; db.notes = db.notes.filter((x) => x.id !== p.id); return { deleted: db.notes.length < n }; },
+      copyText: (p) => { db.copied = p.text; return { copied: true }; },
       overview,
       saveSettings: (p) => { db.settings = copy(p.settings); return { settings: copy(db.settings), reminder: reminder() }; },
       reminderStatus: reminder,

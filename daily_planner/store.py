@@ -28,10 +28,9 @@ DEFAULT_REMINDERS = {"enabled": True, "every_hours": 3, "from": "10:00", "to": "
 THEMES = ("dark", "light")
 # Ubuntu's accent colours (Yaru), plus "mono" for no accent. None means: follow the system accent.
 ACCENTS = ("mono", "orange", "bark", "sage", "olive", "viridian", "prussiangreen", "blue", "purple", "magenta", "red")
-DEFAULT_APPEARANCE = {"theme": "dark", "zoom": 1.0, "accent": None}
-ZOOM_RANGE = (0.5, 3.0)
-NOTE_MODES = ("rough", "saved")
-DEFAULT_NOTES = {"wrap": True, "mode": "rough"}
+DEFAULT_APPEARANCE = {"theme": "dark", "list_zoom": 1.1, "accent": None}
+ZOOM_RANGE = (0.7, 2.0)
+DEFAULT_NOTES = {"wrap": True}
 MAX_NOTE = 200_000
 _TAG_RE = re.compile(r"<[^>]*>")
 
@@ -177,19 +176,100 @@ def _saved_note_path() -> Path:
     return paths.data_dir() / "notes.json"
 
 
-def load_saved_note() -> str:
-    raw = read_json(_saved_note_path())
-    return _note(raw.get("saved")) if isinstance(raw, dict) else ""
+#   notes.json, version 2: {"version": 2, "notes": [{"id", "title", "html", "created_at", "updated_at"}]}
+#   Version 1 held a single note: {"version": 1, "saved": "<html>"}. It is converted once, into one note
+#   called "Saved notes", and the old file is kept next to it as notes.v1.json.
+
+MAX_TITLE = 120
+MAX_NOTES = 500
+LEGACY_NOTE_TITLE = "Saved notes"
 
 
-def save_saved_note(html) -> None:
-    if not isinstance(html, str):
-        raise ValueError("note must be text")
+def _stamp() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _clean_title(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"\s+", " ", value).strip()[:MAX_TITLE]
+
+
+def _normalize_note(raw) -> dict | None:
+    if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not model.valid_id(raw["id"]):
+        return None
+    created = raw.get("created_at") if isinstance(raw.get("created_at"), str) else _stamp()
+    return {
+        "id": raw["id"],
+        "title": _clean_title(raw.get("title")),
+        "html": _note(raw.get("html")),
+        "created_at": created,
+        "updated_at": raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else created,
+    }
+
+
+def _write_notes(notes: list[dict]) -> None:
+    write_json(_saved_note_path(), {"version": 2, "notes": notes})
+
+
+def load_notes() -> list[dict]:
     path = _saved_note_path()
-    if note_is_blank(html) and not path.exists():
-        return
-    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
-    write_json(path, {"version": 1, "saved": _note(html), "updated_at": stamp})
+    raw = read_json(path)
+    if not isinstance(raw, dict):
+        return []
+    if raw.get("version") == 2 or isinstance(raw.get("notes"), list):
+        notes, seen = [], set()
+        for entry in raw.get("notes") or []:
+            note = _normalize_note(entry)
+            if note and note["id"] not in seen:
+                seen.add(note["id"])
+                notes.append(note)
+        return notes[:MAX_NOTES]
+    # version 1: one note for every day
+    old = _note(raw.get("saved"))
+    backup = path.with_name("notes.v1.json")
+    if not backup.exists():
+        write_json(backup, raw)
+    notes = []
+    if not note_is_blank(old):
+        stamp = raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else _stamp()
+        notes.append({"id": model.new_id(), "title": LEGACY_NOTE_TITLE, "html": old, "created_at": stamp, "updated_at": stamp})
+    _write_notes(notes)
+    return notes
+
+
+def save_note(raw) -> dict:
+    """Create or update one saved note (matched by id). Returns the note as stored."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not model.valid_id(raw["id"]):
+        raise ValueError("note needs a valid id")
+    notes = load_notes()
+    existing = next((n for n in notes if n["id"] == raw["id"]), None)
+    if existing is None and len(notes) >= MAX_NOTES:
+        raise ValueError("too many saved notes")
+    note = {
+        "id": raw["id"],
+        "title": _clean_title(raw.get("title")) if "title" in raw else (existing or {}).get("title", ""),
+        "html": _note(raw.get("html")) if "html" in raw else (existing or {}).get("html", ""),
+        "created_at": (existing or {}).get("created_at") or _stamp(),
+        "updated_at": _stamp(),
+    }
+    if existing is None:
+        notes.append(note)
+    else:
+        notes[notes.index(existing)] = note
+    _write_notes(notes)
+    return note
+
+
+def delete_note(note_id) -> bool:
+    if not isinstance(note_id, str) or not model.valid_id(note_id):
+        raise ValueError("invalid note id")
+    notes = load_notes()
+    kept = [n for n in notes if n["id"] != note_id]
+    if len(kept) == len(notes):
+        return False
+    _write_notes(kept)
+    return True
 
 
 # ---------------------------------------------------------------- settings
@@ -223,9 +303,10 @@ def normalize_settings(raw) -> dict:
     look = raw.get("appearance") if isinstance(raw, dict) else None
     look = look if isinstance(look, dict) else {}
     theme = look.get("theme") if look.get("theme") in THEMES else DEFAULT_APPEARANCE["theme"]
-    zoom = look.get("zoom", DEFAULT_APPEARANCE["zoom"])
+    # list_zoom scales the task list only. Older settings had "zoom" for the whole window; it carries over.
+    zoom = look.get("list_zoom", look.get("zoom", DEFAULT_APPEARANCE["list_zoom"]))
     if isinstance(zoom, bool) or not isinstance(zoom, (int, float)) or zoom != zoom:
-        zoom = DEFAULT_APPEARANCE["zoom"]
+        zoom = DEFAULT_APPEARANCE["list_zoom"]
     zoom = round(min(max(float(zoom), ZOOM_RANGE[0]), ZOOM_RANGE[1]), 2)
     accent = look.get("accent") if look.get("accent") in ACCENTS else None
     notes = raw.get("notes") if isinstance(raw, dict) else None
@@ -238,11 +319,8 @@ def normalize_settings(raw) -> dict:
             "from": start,
             "to": end,
         },
-        "appearance": {"theme": theme, "zoom": zoom, "accent": accent},
-        "notes": {
-            "wrap": wrap if isinstance(wrap, bool) else DEFAULT_NOTES["wrap"],
-            "mode": notes.get("mode") if notes.get("mode") in NOTE_MODES else DEFAULT_NOTES["mode"],
-        },
+        "appearance": {"theme": theme, "list_zoom": zoom, "accent": accent},
+        "notes": {"wrap": wrap if isinstance(wrap, bool) else DEFAULT_NOTES["wrap"]},
     }
 
 

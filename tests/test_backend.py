@@ -128,18 +128,24 @@ class StoreTests(IsolatedHome):
         self.assertEqual(fixed["reminders"], {"enabled": True, "every_hours": 3, "from": "10:00", "to": "19:00"})
 
     def test_appearance_settings(self):
-        self.assertEqual(store.load_settings()["appearance"], {"theme": "dark", "zoom": 1.0, "accent": None})
-        saved = store.save_settings({"appearance": {"theme": "light", "zoom": 1.25, "accent": "prussiangreen"}})
-        self.assertEqual(saved["appearance"], {"theme": "light", "zoom": 1.25, "accent": "prussiangreen"})
+        self.assertEqual(store.load_settings()["appearance"], {"theme": "dark", "list_zoom": 1.1, "accent": None})
+        saved = store.save_settings({"appearance": {"theme": "light", "list_zoom": 1.25, "accent": "prussiangreen"}})
+        self.assertEqual(saved["appearance"], {"theme": "light", "list_zoom": 1.25, "accent": "prussiangreen"})
         self.assertEqual(saved["reminders"], store.DEFAULT_REMINDERS, "other sections keep their defaults")
-        for bad, expected in ((9, 3.0), (0.1, 0.5), (float("nan"), 1.0), ("2", 1.0), (True, 1.0)):
-            fixed = store.normalize_settings({"appearance": {"theme": "neon", "zoom": bad, "accent": "pink"}})["appearance"]
-            self.assertEqual(fixed, {"theme": "dark", "zoom": expected, "accent": None})
+        for bad, expected in ((9, 2.0), (0.1, 0.7), (float("nan"), 1.1), ("2", 1.1), (True, 1.1)):
+            fixed = store.normalize_settings({"appearance": {"theme": "neon", "list_zoom": bad, "accent": "pink"}})["appearance"]
+            self.assertEqual(fixed, {"theme": "dark", "list_zoom": expected, "accent": None})
+
+    def test_old_window_zoom_becomes_task_zoom(self):
+        old = {"appearance": {"theme": "dark", "zoom": 1.25, "accent": "blue"}, "notes": {"wrap": False, "mode": "saved"}}
+        new = store.normalize_settings(old)
+        self.assertEqual(new["appearance"], {"theme": "dark", "list_zoom": 1.25, "accent": "blue"})
+        self.assertEqual(new["notes"], {"wrap": False}, "the old Rough/Saved mode is dropped")
 
     def test_notes_settings(self):
-        self.assertEqual(store.load_settings()["notes"], {"wrap": True, "mode": "rough"})
-        self.assertEqual(store.save_settings({"notes": {"wrap": False, "mode": "saved"}})["notes"], {"wrap": False, "mode": "saved"})
-        self.assertEqual(store.normalize_settings({"notes": {"wrap": "no", "mode": "x"}})["notes"], {"wrap": True, "mode": "rough"})
+        self.assertEqual(store.load_settings()["notes"], {"wrap": True})
+        self.assertEqual(store.save_settings({"notes": {"wrap": False}})["notes"], {"wrap": False})
+        self.assertEqual(store.normalize_settings({"notes": {"wrap": "no"}})["notes"], {"wrap": True})
 
     def test_rough_notes_belong_to_the_day(self):
         store.save_day({"date": "2026-11-26", "lists": {"work": [item(0, "")]}, "notes": "Call at <b>4</b>"})
@@ -150,14 +156,42 @@ class StoreTests(IsolatedHome):
         self.assertFalse((paths.days_dir() / "2026-11-28.json").exists(), "blank notes do not create a file")
         self.assertEqual(store.normalize_day({"notes": 42}, "2026-11-26")["notes"], "")
 
-    def test_saved_notes(self):
-        self.assertEqual(store.load_saved_note(), "")
-        store.save_saved_note("")
-        self.assertFalse((paths.data_dir() / "notes.json").exists())
-        store.save_saved_note("<b>Links</b><div>wiki</div>")
-        self.assertEqual(store.load_saved_note(), "<b>Links</b><div>wiki</div>")
-        with self.assertRaises(ValueError):
-            store.save_saved_note(None)
+    def test_saved_notes_create_update_delete(self):
+        self.assertEqual(store.load_notes(), [])
+        a = store.save_note({"id": "n1", "title": "  Useful\ncommands ", "html": "<div>git log</div>"})
+        self.assertEqual((a["title"], a["html"]), ("Useful commands", "<div>git log</div>"))
+        store.save_note({"id": "n2", "title": "Links"})
+        updated = store.save_note({"id": "n1", "html": "<div>git status</div>"})
+        self.assertEqual(updated["title"], "Useful commands", "a missing field keeps its value")
+        self.assertEqual(updated["created_at"], a["created_at"])
+        self.assertEqual([(n["id"], n["title"]) for n in store.load_notes()], [("n1", "Useful commands"), ("n2", "Links")])
+        self.assertTrue(store.delete_note("n2"))
+        self.assertFalse(store.delete_note("n2"))
+        self.assertEqual([n["id"] for n in store.load_notes()], ["n1"])
+        on_disk = json.loads((paths.data_dir() / "notes.json").read_text())
+        self.assertEqual(on_disk["version"], 2)
+        self.assertEqual(oct((paths.data_dir() / "notes.json").stat().st_mode & 0o777), "0o600")
+
+    def test_saved_notes_reject_bad_ids(self):
+        for bad in (None, "", "../x", "a b", 42):
+            with self.assertRaises(ValueError):
+                store.save_note({"id": bad, "title": "x"})
+            with self.assertRaises(ValueError):
+                store.delete_note(bad)
+
+    def test_old_single_saved_note_becomes_one_tile(self):
+        paths.data_dir().mkdir(parents=True, exist_ok=True)
+        old = {"version": 1, "saved": "<b>DB</b><div>host</div>", "updated_at": "2026-12-01T10:00:00+05:30"}
+        (paths.data_dir() / "notes.json").write_text(json.dumps(old))
+        notes = store.load_notes()
+        self.assertEqual([(n["title"], n["html"]) for n in notes], [("Saved notes", "<b>DB</b><div>host</div>")])
+        self.assertEqual(json.loads((paths.data_dir() / "notes.v1.json").read_text()), old, "the old file is kept")
+        self.assertEqual(store.load_notes(), notes, "converted once; the id stays the same")
+
+    def test_old_blank_saved_note_gives_no_tile(self):
+        paths.data_dir().mkdir(parents=True, exist_ok=True)
+        (paths.data_dir() / "notes.json").write_text(json.dumps({"version": 1, "saved": "<div><br></div>"}))
+        self.assertEqual(store.load_notes(), [])
 
     def test_last_reminder_round_trip(self):
         when = datetime(2026, 11, 26, 13, 0, 5)

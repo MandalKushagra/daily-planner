@@ -21,8 +21,10 @@
 :root,
 :root[data-theme="dark"] {
   --bg: #1f1f1f;
-  --surface: #282828;
-  --hover: #2c2c2c;
+  --raise-1: #252525;   /* tiles */
+  --raise-2: #2d2d2d;   /* hover, selected tile, menus */
+  --surface: #2d2d2d;
+  --hover: #2d2d2d;
   --fg: #ececec;
   --fg-2: #ababab;
   --fg-3: #7d7d7d;
@@ -38,8 +40,10 @@
 
 :root[data-theme="light"] {
   --bg: #fafaf8;
+  --raise-1: #f3f3f0;
+  --raise-2: #ebebe7;
   --surface: #ffffff;
-  --hover: #f1f1ee;
+  --hover: #ebebe7;
   --fg: #161616;
   --fg-2: #555555;
   --fg-3: #7b7b7b;
@@ -60,6 +64,7 @@
   /* Accent (set from the menu; "mono" means the text colour). --on-accent is text drawn on it. */
   --accent: var(--fg);
   --on-accent: var(--bg);
+  --z: 1.1;
 }
 
 * { box-sizing: border-box; }
@@ -78,7 +83,7 @@ html, body {
 button, input, select, textarea { font: inherit; color: inherit; }
 button { background: none; border: 0; padding: 0; margin: 0; cursor: pointer; letter-spacing: inherit; text-transform: inherit; }
 :focus { outline: none; }
-:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
+:focus-visible { outline: 1px solid var(--fg-3); outline-offset: 3px; }
 ::selection { background: color-mix(in srgb, var(--accent) 35%, var(--select)); color: var(--fg); }
 [hidden] { display: none !important; }
 
@@ -98,7 +103,7 @@ button { background: none; border: 0; padding: 0; margin: 0; cursor: pointer; le
 
 .app {
   display: grid;
-  grid-template-columns: minmax(0, 60fr) minmax(0, 40fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   height: 100vh;
   opacity: 0;
   transition: opacity 0.18s ease;
@@ -151,11 +156,12 @@ html.ready body, html.ready .item, html.ready .check, html.ready .drawer, html.r
 .link { color: var(--fg-2); border-bottom: 1px solid var(--line-2); padding-bottom: 2px; }
 .link:hover { color: var(--fg); border-color: var(--fg-3); }
 
-.heading { margin: 40px 0 30px; flex: none; }
-.eyebrow { color: var(--fg-3); }
+/* --z is the task-size setting (Ctrl + / Ctrl -). It scales the date and the list only. */
+.heading { margin: calc(40px * var(--z)) 0 calc(30px * var(--z)); flex: none; }
+.eyebrow { color: var(--fg-3); font-size: calc(var(--label) * var(--z)); }
 .title {
-  margin: 12px 0 0;
-  font-size: 40px;
+  margin: calc(12px * var(--z)) 0 0;
+  font-size: calc(40px * var(--z));
   font-weight: 200;
   letter-spacing: -0.015em;
   line-height: 1.1;
@@ -166,19 +172,19 @@ html.ready body, html.ready .item, html.ready .check, html.ready .drawer, html.r
 .list { list-style: none; margin: 0; padding: 0; flex: none; }
 
 .item {
-  --size: 15px;
+  --size: calc(15px * var(--z));
   --line-h: 1.55;
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 14px;
-  padding: 4px 0;
-  margin-left: calc(var(--level, 0) * 26px);
+  gap: calc(14px * var(--z));
+  padding: calc(4px * var(--z)) 0;
+  margin-left: calc(var(--level, 0) * 26px * var(--z));
 }
-.item[data-level="1"] { --size: 13.5px; --level: 1; }
-.item[data-level="2"] { --size: 12.5px; --level: 2; }
-.item[data-level="3"] { --size: 12px; --level: 3; }
-.item[data-level="4"] { --size: 11.5px; --level: 4; }
+.item[data-level="1"] { --size: calc(13.5px * var(--z)); --level: 1; }
+.item[data-level="2"] { --size: calc(12.5px * var(--z)); --level: 2; }
+.item[data-level="3"] { --size: calc(12px * var(--z)); --level: 3; }
+.item[data-level="4"] { --size: calc(11.5px * var(--z)); --level: 4; }
 
 .check {
   flex: none;
@@ -249,18 +255,19 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 .item.unstriking .strike { clip-path: inset(0 0 0 100%); }
 
 .tags {
+  --tag-h: calc(16px * var(--z));
   flex: none;
   display: flex;
   gap: 6px;
-  margin-top: calc((var(--size) * var(--line-h) - 16px) / 2);
+  margin-top: calc((var(--size) * var(--line-h) - var(--tag-h)) / 2);
 }
 .tag {
-  height: 16px;
-  padding: 0 6px;
+  height: var(--tag-h);
+  padding: 0 calc(6px * var(--z));
   border: 1px solid var(--line-2);
   color: var(--fg-2);
-  font-size: 8.5px;
-  line-height: 15px;
+  font-size: calc(8.5px * var(--z));
+  line-height: calc(var(--tag-h) - 1px);
 }
 .tag:hover { border-color: var(--fg-3); color: var(--fg); }
 .item.dropped .tag { color: var(--fg-3); }
@@ -303,7 +310,7 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 }
 .popover-list .opt:hover { color: var(--fg); background: var(--hover); }
 .popover-list .opt.on { color: var(--fg); }
-.popover-list .opt.on::after { content: ""; width: 5px; height: 5px; background: var(--accent); }
+.popover-list .opt.on::after { content: ""; width: 5px; height: 5px; background: var(--fg-2); }
 .popover-input {
   display: block;
   width: calc(100% - 32px);
@@ -328,17 +335,18 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
   flex-direction: column;
   min-width: 0;
   overflow-y: auto;
-  padding: 18px 48px 28px;
+  padding: 18px 44px 24px;
 }
 
-/* One centred column so the ring, the calendar and the notes share a middle line. */
-.column {
-  flex: 1 0 auto;
+/* Progress and calendar side by side, each centred in its half; they stack when the half is narrow. */
+.top-row {
   display: flex;
-  flex-direction: column;
-  width: 100%;
-  max-width: 400px;
-  margin: 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-around;
+  gap: 28px 32px;
+  margin-top: 30px;
+  flex: none;
 }
 
 .summary-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 28px; flex: none; }
@@ -367,13 +375,7 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 }
 .toggle[aria-checked="true"] span { transform: translateX(12px); }
 
-.calendar {
-  width: 100%;
-  margin-top: 28px;
-  padding-top: 26px;
-  border-top: 1px solid var(--line);
-  flex: none;
-}
+.calendar { flex: 0 1 330px; min-width: 270px; }
 
 .cal-head { display: flex; align-items: center; gap: 6px; height: 24px; }
 .cal-month { color: var(--fg); font-weight: 500; margin-right: 10px; min-width: 116px; }
@@ -420,7 +422,7 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 }
 .cal-day:hover span { border-color: var(--line-2); color: var(--fg); }
 .cal-day.weekend { color: var(--fg-3); }
-.cal-day.today span { border-color: var(--accent); color: var(--fg); }
+.cal-day.today span { border-color: var(--fg-3); color: var(--fg); }
 .cal-day.selected span { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 400; }
 .cal-day.has::after {
   content: "";
@@ -433,16 +435,16 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
   border-radius: 50%;
   background: var(--fg-4);
 }
-.cal-day.has.complete::after { background: var(--accent); }
+.cal-day.has.complete::after { background: var(--fg-2); }
 
 .progress {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 16px 28px;
-  margin-top: 36px;
-  flex: none;
+  gap: 20px 28px;
+  flex: 0 1 360px;
+  min-width: 300px;
 }
 
 .ring { position: relative; width: 116px; height: 116px; flex: none; }
@@ -464,7 +466,7 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 }
 .ring-value small { font-size: 13px; font-weight: 300; margin: 0 0 14px 3px; color: var(--fg-2); }
 
-.details { min-width: 150px; flex: 0 1 180px; }
+.details { min-width: 150px; flex: 0 1 170px; }
 .details-title { color: var(--fg-2); line-height: 1.6; max-width: 150px; }
 .details dl {
   display: grid;
@@ -475,19 +477,104 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 .details dt { color: var(--fg-3); }
 .details dd { margin: 0; text-align: right; color: var(--fg); font-variant-numeric: tabular-nums; }
 
-/* notes: Rough is the day's scratchpad, Saved stays the same on every day */
+/* notes: titles on the left, the open note on the right. "Rough notes" belongs to the day; the
+   other tiles are saved notes, the same on every day. */
 .notes {
-  flex: 1 0 150px;
+  flex: 1 0 240px;
+  display: flex;
+  gap: 22px;
+  min-height: 240px;
+  margin-top: 30px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.note-list {
+  flex: 0 0 31%;
+  min-width: 130px;
+  max-width: 230px;
   display: flex;
   flex-direction: column;
-  margin-top: 28px;
-  padding-top: 26px;
-  border-top: 1px solid var(--line);
-  min-height: 150px;
+  gap: 6px;
+  overflow-y: auto;
+  padding: 1px 4px 4px 1px; /* room for the outlines */
 }
+.tile {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 12px 0 14px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--raise-1);
+  color: var(--fg-2);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.tile:hover { background: var(--raise-2); color: var(--fg); }
+.tile.open { background: var(--raise-2); color: var(--fg); }
+.tile.open::before {   /* the one accent mark in the notes: which note is open */
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.tile-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tile.rough .tile-title {
+  font-size: var(--label);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.tile.untitled .tile-title { color: var(--fg-3); font-style: italic; }
+.tile.draft { background: transparent; border-color: var(--line-2); }
+.tile-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 400;
+  caret-color: var(--accent);
+}
+.tile-input::placeholder { color: var(--fg-4); }
+.tile-input:focus-visible { outline: none; }
+.tile.add {
+  justify-content: center;
+  background: transparent;
+  border: 1px dashed var(--line-2);
+  color: var(--fg-3);
+}
+.tile.add:hover { border-color: var(--fg-3); color: var(--fg); background: transparent; }
+.tile.add svg { width: 12px; height: 12px; stroke: currentColor; stroke-width: 1.3; fill: none; }
+
+.note-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .notes-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 22px; flex: none; }
-.notes-head .switch { margin-left: 0; }
-.notes-tools { display: flex; align-items: center; gap: 14px; }
+.note-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--fg-3);
+  font-size: var(--label);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.notes-tools { display: flex; align-items: center; gap: 14px; flex: none; }
+.tool.icon { display: flex; align-items: center; padding: 2px 0 3px; }
+.tool.icon svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; }
+.tool.done { color: var(--fg); }
+#note-delete.confirm { color: var(--fg); border-color: var(--fg-3); }
 .tool {
   font-size: var(--label);
   letter-spacing: 0.12em;
@@ -498,7 +585,7 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
   border-bottom: 1px solid transparent;
 }
 .tool:hover { color: var(--fg-2); }
-.tool[aria-pressed="true"] { color: var(--fg); border-color: var(--accent); }
+.tool[aria-pressed="true"] { color: var(--fg); border-color: var(--fg-3); }
 .tool.bold { font-weight: 700; letter-spacing: 0; font-size: 11px; }
 .tool.italic { font-style: italic; letter-spacing: 0; font-size: 11px; font-family: Georgia, "Times New Roman", serif; }
 
@@ -578,7 +665,7 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 .choices { display: flex; align-items: center; gap: 12px; }
 .choices button { color: var(--fg-3); padding: 2px 0; border-bottom: 1px solid transparent; }
 .choices button:hover { color: var(--fg-2); }
-.choices button.on { color: var(--fg); border-color: var(--accent); }
+.choices button.on { color: var(--fg); border-color: var(--fg-2); }
 
 .swatches { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px 3px; }
 .swatch {
@@ -616,9 +703,10 @@ option { background: var(--surface); color: var(--fg); }
 .keys dt { color: var(--fg-2); }
 .keys dd { margin: 0; color: var(--fg-3); }
 
-@media (max-width: 980px) {
+@media (max-width: 1100px) {
   :root { --pad-x: 36px; }
-  .right { padding-left: 32px; padding-right: 32px; }
-  .ring { width: 116px; height: 116px; }
-  .ring-value { font-size: 30px; }
+  .right { padding-left: 28px; padding-right: 28px; }
+  .ring { width: 104px; height: 104px; }
+  .ring-value { font-size: 28px; }
+  .notes { gap: 16px; }
 }

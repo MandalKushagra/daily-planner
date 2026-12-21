@@ -19,6 +19,10 @@ MAX_TAGS = 12
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+def valid_id(value: str) -> bool:
+    return bool(_ID_RE.match(value))
+
+
 def new_id() -> str:
     return format(int(time.time() * 1000), "x") + secrets.token_hex(3)
 

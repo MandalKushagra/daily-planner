@@ -18,7 +18,9 @@
   const CHECK_SVG = '<svg viewBox="0 0 12 12" aria-hidden="true"><path class="tick" d="M2.6 6.2 4.9 8.5 9.4 3.6"/><path class="dash" d="M3 6h6"/></svg>';
 
   const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
-  const ZOOM_STEPS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+  // Task text size (the left side only). Ctrl 0 goes back to the default.
+  const ZOOM_STEPS = [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
+  const ZOOM_DEFAULT = 1.1;
   // Ubuntu's accent colours (Yaru); keep in step with ACCENT_COLORS in daily_planner/app.py.
   const ACCENTS = [
     ['mono', 'Mono', null], ['orange', 'Orange', '#E95420'], ['bark', 'Bark', '#787859'], ['sage', 'Sage', '#657B69'],
@@ -26,7 +28,6 @@
     ['blue', 'Blue', '#0073E5'], ['purple', 'Purple', '#7764D8'], ['magenta', 'Magenta', '#B34CB3'], ['red', 'Red', '#DA3450'],
   ];
   const NOTE_TAGS = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', BR: 'br', DIV: 'div', P: 'div' };
-  const NOTE_PLACEHOLDER = { rough: 'Rough notes for this day', saved: 'Notes you keep. The same on every day.' };
 
   const $ = (id) => document.getElementById(id);
   const ui = {
@@ -35,8 +36,8 @@
     every: $('every'), from: $('from'), to: $('to'), nextReminder: $('next-reminder'),
     sendNow: $('send-now'), dataDir: $('data-dir'), openData: $('open-data'),
     theme: $('theme'), zoom: $('zoom'), zoomValue: $('zoom-value'), accents: $('accents'), accentName: $('accent-name'),
-    notesEditor: $('notes-editor'), notesToggle: $('notes-toggle'), notesRough: $('notes-rough'), notesSaved: $('notes-saved'),
-    noteWrap: $('note-wrap'), noteBold: $('note-bold'), noteItalic: $('note-italic'),
+    notesEditor: $('notes-editor'), noteList: $('note-list'), noteName: $('note-name'),
+    noteWrap: $('note-wrap'), noteBold: $('note-bold'), noteItalic: $('note-italic'), noteCopy: $('note-copy'), noteDelete: $('note-delete'),
     workBtn: $('mode-work'), personalBtn: $('mode-personal'), toggle: $('mode-toggle'),
     calMonth: $('cal-month'), calPrev: $('cal-prev'), calNext: $('cal-next'), calToday: $('cal-today'),
     calWeekdays: $('cal-weekdays'), calGrid: $('cal-grid'),
@@ -69,10 +70,15 @@
     calendarKey: '',
     statusTimer: null,
     systemAccent: 'orange',
-    savedNote: '',
-    noteDirty: false,
-    noteTimer: null,
+    notes: [],            // saved notes: { id, title, html, draft? }
+    openNote: null,       // null = the day's rough notes
+    editingTitle: null,   // id of the tile whose title field is shown
+    editorTarget: null,
+    editorDirty: false,
+    editorTimer: null,
+    noteTimers: {},
     noteSaving: Promise.resolve(),
+    deleteTimer: null,
   };
 
   // ---------------------------------------------------------------- helpers
@@ -412,7 +418,9 @@
 
   // ---------------------------------------------------------------- notes
 
-  const noteMode = () => state.settings.notes.mode;
+  // The editor shows one note at a time: the day's rough notes (state.openNote === null), or a saved
+  // note by id. Edits are written back to `state.editorTarget`, captured when the note was opened, so a
+  // late write can never land in a different day or note.
 
   /** Keep only text, bold, italic and line structure; everything else is unwrapped or dropped. */
   function cleanNote(html) {
@@ -439,16 +447,188 @@
     return !ui.notesEditor.textContent.trim() && ui.notesEditor.querySelectorAll('br, div').length <= 1;
   }
 
-  function renderNotes() {
-    const mode = noteMode();
-    const saved = mode === 'saved';
-    ui.notesToggle.setAttribute('aria-checked', String(saved));
-    ui.notesRough.classList.toggle('on', !saved);
-    ui.notesSaved.classList.toggle('on', saved);
-    ui.notesEditor.innerHTML = cleanNote(saved ? state.savedNote : state.day.notes);
-    ui.notesEditor.dataset.placeholder = NOTE_PLACEHOLDER[mode];
+  const findNote = (id) => state.notes.find((n) => n.id === id);
+  const noteLabel = (n) => n.title || 'Untitled';
+  const htmlIsBlank = (html) => !String(html || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
+  const ADD_SVG = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9"/></svg>';
+
+  function shortDate(iso) {
+    const d = parseISO(iso);
+    return `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`;
+  }
+
+  /** The tile column: "Rough notes" pinned first, then saved notes, then the dashed + tile. */
+  function renderNoteList() {
+    const frag = document.createDocumentFragment();
+    const rough = tile('rough', 'Rough notes');
+    rough.classList.add('rough');
+    rough.classList.toggle('open', state.openNote === null);
+    frag.appendChild(rough);
+    for (const n of state.notes) {
+      const t = tile(n.id, noteLabel(n));
+      t.classList.toggle('open', state.openNote === n.id);
+      t.classList.toggle('untitled', !n.title);
+      t.classList.toggle('draft', !!n.draft);
+      t.title = noteLabel(n);
+      if (state.editingTitle === n.id) {
+        const input = node('input', 'tile-input');
+        input.type = 'text';
+        input.maxLength = 120;
+        input.value = n.title;
+        input.placeholder = 'Title';
+        input.spellcheck = false;
+        input.setAttribute('aria-label', 'Note title');
+        t.querySelector('.tile-title').replaceWith(input);
+      }
+      frag.appendChild(t);
+    }
+    const add = node('button', 'tile add');
+    add.type = 'button';
+    add.dataset.action = 'add';
+    add.setAttribute('aria-label', 'New note');
+    add.title = 'New note';
+    add.innerHTML = ADD_SVG; // static markup
+    frag.appendChild(add);
+    ui.noteList.replaceChildren(frag);
+    const input = ui.noteList.querySelector('.tile-input');
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }
+
+  function tile(id, label) {
+    const t = node('div', 'tile');
+    t.dataset.note = id;
+    t.setAttribute('role', 'option');
+    t.tabIndex = 0;
+    t.appendChild(node('span', 'tile-title', label));
+    return t;
+  }
+
+  /** Put the open note in the editor and the header. */
+  function renderEditor() {
+    const n = state.openNote === null ? null : findNote(state.openNote);
+    if (state.openNote !== null && !n) state.openNote = null;
+    state.editorTarget = n ? { kind: 'saved', id: n.id } : { kind: 'rough', day: state.day };
+    ui.notesEditor.innerHTML = cleanNote(n ? n.html : state.day.notes);
+    ui.notesEditor.dataset.placeholder = n ? 'Write the note here' : 'Rough notes for this day. A new day starts empty.';
     ui.notesEditor.classList.toggle('blank', noteIsBlank());
+    ui.noteName.textContent = n ? noteLabel(n) : `Rough notes \u00b7 ${shortDate(state.date)}`;
+    ui.noteDelete.hidden = !n || !!n.draft;
+    resetDelete();
     renderNoteTools();
+  }
+
+  function renderNotes() {
+    renderNoteList();
+    renderEditor();
+  }
+
+  /** Open a note in the editor (null = rough notes). Drops an unused draft that is being left. */
+  function openNote(id) {
+    commitEditor();
+    if (id === state.openNote) return;
+    const leaving = state.openNote === null ? null : findNote(state.openNote);
+    state.openNote = id;
+    state.editingTitle = null;
+    if (leaving && leaving.draft && !leaving.title && htmlIsBlank(leaving.html)) {
+      state.notes = state.notes.filter((n) => n !== leaving);
+    }
+    renderNotes();
+  }
+
+  function addNote() {
+    commitEditor();
+    const n = { id: M.uid(), title: '', html: '', draft: true };
+    state.notes.push(n);
+    state.openNote = null; // so openNote() below treats it as a change
+    openNote(n.id);
+    state.editingTitle = n.id;
+    renderNoteList();
+  }
+
+  /** Leave the title field. Enter moves on to the note; Escape keeps the old title. */
+  function finishTitle(input, how) {
+    const n = findNote(state.editingTitle);
+    state.editingTitle = null;
+    if (!n) return;
+    const value = input.value.replace(/\s+/g, ' ').trim();
+    if (how !== 'cancel' && value) n.title = value;
+    if (n.title || !htmlIsBlank(n.html)) {
+      n.draft = false;
+      queueNoteSave(n);
+    }
+    // Patch the tile in place: rebuilding the list here would swallow a click that caused this blur.
+    const t = input.closest('.tile');
+    if (t) {
+      input.replaceWith(node('span', 'tile-title', noteLabel(n)));
+      t.title = noteLabel(n);
+      t.classList.toggle('untitled', !n.title);
+      t.classList.toggle('draft', !!n.draft);
+    }
+    if (state.openNote === n.id) {
+      ui.noteName.textContent = noteLabel(n);
+      ui.noteDelete.hidden = !!n.draft;
+    }
+    if (how === 'enter') {
+      ui.notesEditor.focus();
+      placeCaretAtEnd(ui.notesEditor);
+    }
+  }
+
+  function placeCaretAtEnd(el) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = document.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function resetDelete() {
+    clearTimeout(state.deleteTimer);
+    state.deleteTimer = null;
+    ui.noteDelete.classList.remove('confirm');
+    ui.noteDelete.textContent = 'Delete';
+  }
+
+  async function deleteOpenNote() {
+    const n = findNote(state.openNote);
+    if (!n) return;
+    if (!ui.noteDelete.classList.contains('confirm')) {
+      ui.noteDelete.classList.add('confirm');
+      ui.noteDelete.textContent = 'Confirm';
+      state.deleteTimer = setTimeout(resetDelete, 3000);
+      return;
+    }
+    resetDelete();
+    clearTimeout(state.noteTimers[n.id]);
+    delete state.noteTimers[n.id];
+    state.notes = state.notes.filter((x) => x !== n);
+    state.openNote = null;
+    renderNotes();
+    try {
+      await (state.noteSaving = state.noteSaving.then(() => bridge.call('deleteNote', { id: n.id })));
+    } catch (err) {
+      console.error(err);
+      showStatus('Note not deleted', 3000);
+    }
+  }
+
+  async function copyOpenNote() {
+    commitEditor();
+    const text = ui.notesEditor.innerText.replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
+    try {
+      if (bridge.native) await bridge.call('copyText', { text });
+      else await navigator.clipboard.writeText(text);
+      ui.noteCopy.classList.add('done');
+      showStatus('Copied', 1500);
+      setTimeout(() => ui.noteCopy.classList.remove('done'), 1500);
+    } catch (err) {
+      console.error(err);
+      showStatus('Could not copy', 2500);
+    }
   }
 
   function renderNoteTools() {
@@ -460,35 +640,71 @@
     ui.noteItalic.setAttribute('aria-pressed', String(inside && document.queryCommandState('italic')));
   }
 
+  /** Typing in the editor: only mark it; the HTML is read and cleaned once the typing pauses. */
   function onNoteInput() {
-    const blank = noteIsBlank();
-    ui.notesEditor.classList.toggle('blank', blank);
-    const html = blank ? '' : cleanNote(ui.notesEditor.innerHTML);
-    if (noteMode() === 'saved') {
-      state.savedNote = html;
-      state.noteDirty = true;
-      clearTimeout(state.noteTimer);
-      state.noteTimer = setTimeout(saveNote, SAVE_DELAY);
-    } else {
-      state.day.notes = html;
-      scheduleSave();
-    }
+    ui.notesEditor.classList.toggle('blank', noteIsBlank());
+    state.editorDirty = true;
+    clearTimeout(state.editorTimer);
+    state.editorTimer = setTimeout(commitEditor, SAVE_DELAY);
   }
 
-  function saveNote() {
-    clearTimeout(state.noteTimer);
-    state.noteTimer = null;
-    if (!state.noteDirty) return state.noteSaving;
-    state.noteDirty = false;
-    const html = state.savedNote;
+  /** Write the editor's content into the note it belongs to, and queue the save. */
+  function commitEditor() {
+    clearTimeout(state.editorTimer);
+    state.editorTimer = null;
+    if (!state.editorDirty || !state.editorTarget) return;
+    state.editorDirty = false;
+    const html = noteIsBlank() ? '' : cleanNote(ui.notesEditor.innerHTML);
+    const target = state.editorTarget;
+    if (target.kind === 'rough') {
+      target.day.notes = html;
+      if (target.day === state.day) {
+        state.dirty = true;
+        save(); // typing has already paused, so no second wait
+      } else {
+        saveDayNow(target.day);
+      }
+      return;
+    }
+    const n = findNote(target.id);
+    if (!n) return;
+    n.html = html;
+    if (n.draft && !htmlIsBlank(html)) {
+      n.draft = false; // a note with text but no title is kept as "Untitled"
+      ui.noteDelete.hidden = false;
+      renderNoteList();
+    }
+    if (!n.draft) queueNoteSave(n);
+  }
+
+  function saveDayNow(day) {
+    const copy = JSON.parse(JSON.stringify(day));
+    state.saving = state.saving.then(() => bridge.call('saveDay', { day: copy })).catch((err) => console.error(err));
+  }
+
+  function queueNoteSave(n) {
+    saveNoteNow(n.id); // callers have already waited for typing to pause
+  }
+
+  function saveNoteNow(id) {
+    clearTimeout(state.noteTimers[id]);
+    delete state.noteTimers[id];
+    const n = findNote(id);
+    if (!n || n.draft) return state.noteSaving;
+    const note = { id: n.id, title: n.title, html: n.html };
     state.noteSaving = state.noteSaving
-      .then(() => bridge.call('saveNote', { html }))
+      .then(() => bridge.call('saveNote', { note }))
       .catch((err) => {
         console.error(err);
-        state.noteDirty = true;
         showStatus('Note not saved, retrying');
-        state.noteTimer = setTimeout(saveNote, 3000);
+        state.noteTimers[id] = setTimeout(() => saveNoteNow(id), 3000);
       });
+    return state.noteSaving;
+  }
+
+  function saveNotes() {
+    commitEditor();
+    for (const id of Object.keys(state.noteTimers)) saveNoteNow(id);
     return state.noteSaving;
   }
 
@@ -521,11 +737,6 @@
     if (text) document.execCommand('insertText', false, text);
   }
 
-  async function setNoteMode(mode) {
-    if (mode === noteMode()) return;
-    await saveSettings({ notes: { mode } });
-    renderNotes();
-  }
 
   // ---------------------------------------------------------------- saving
 
@@ -558,7 +769,11 @@
     return state.saving;
   }
 
-  const flush = () => Promise.all([save(), saveNote()]);
+  /** Save everything pending (on close, before changing day, before sending a reminder). */
+  function flush() {
+    commitEditor();
+    return Promise.all([save(), saveNotes()]);
+  }
 
   // ---------------------------------------------------------------- list editing
 
@@ -807,7 +1022,8 @@
     if (settled.some(Boolean)) scheduleSave();
     showMonth(iso);
     renderAll();
-    if (noteMode() === 'rough') renderNotes(); // saved notes stay as they are when the day changes
+    if (state.openNote === null) renderEditor(); // a saved note stays open when the day changes
+    else ui.noteName.textContent = noteLabel(findNote(state.openNote) || {});
     focusEnd();
   }
 
@@ -886,7 +1102,7 @@
     ui.nextReminder.textContent = reminderText();
     const a = state.settings.appearance;
     for (const b of ui.theme.querySelectorAll('button')) b.classList.toggle('on', b.dataset.theme === a.theme);
-    ui.zoomValue.textContent = Math.round(a.zoom * 100) + '%';
+    ui.zoomValue.textContent = Math.round(a.list_zoom * 100) + '%';
     const current = accentId();
     if (!ui.accents.children.length) {
       ui.accents.replaceChildren(...ACCENTS.map(([id, name, hex]) => {
@@ -930,10 +1146,15 @@
     renderStats();
   }
 
-  /** Theme on the page. The window frame and zoom are applied by the Python side when settings are saved. */
+  /** Theme, accent and task text size on the page. The window frame follows from the Python side. */
   function applyAppearance() {
     const root = document.documentElement;
     root.dataset.theme = state.settings.appearance.theme;
+    const z = String(state.settings.appearance.list_zoom);
+    if (root.style.getPropertyValue('--z') !== z) {
+      root.style.setProperty('--z', z);
+      if (state.ready) autosizeAll();
+    }
     const entry = ACCENTS.find(([id]) => id === accentId()) || ACCENTS[1];
     root.classList.toggle('mono', !entry[2]);
     if (entry[2]) {
@@ -943,16 +1164,15 @@
       root.style.removeProperty('--accent');
       root.style.removeProperty('--on-accent');
     }
-    if (!bridge.native) root.style.zoom = String(state.settings.appearance.zoom);
   }
 
   function zoomBy(direction) {
-    const current = state.settings.appearance.zoom;
-    let next = 1;
+    const current = state.settings.appearance.list_zoom;
+    let next = ZOOM_DEFAULT;
     if (direction > 0) next = ZOOM_STEPS.find((z) => z > current + 0.001) || ZOOM_STEPS[ZOOM_STEPS.length - 1];
     else if (direction < 0) next = ZOOM_STEPS.slice().reverse().find((z) => z < current - 0.001) || ZOOM_STEPS[0];
-    showStatus(`Zoom ${Math.round(next * 100)}%`, 1500);
-    if (next !== current) saveSettings({ appearance: { zoom: next } });
+    showStatus(`Tasks ${Math.round(next * 100)}%`, 1500);
+    if (next !== current) saveSettings({ appearance: { list_zoom: next } });
   }
 
   function onZoomKey(e) {
@@ -1040,20 +1260,55 @@
     ui.notesEditor.addEventListener('input', onNoteInput);
     ui.notesEditor.addEventListener('keydown', onNoteKeyDown);
     ui.notesEditor.addEventListener('paste', onNotePaste);
-    ui.notesEditor.addEventListener('blur', () => { saveNote(); save(); });
+    ui.notesEditor.addEventListener('blur', () => { commitEditor(); save(); saveNotes(); });
     document.addEventListener('selectionchange', () => {
       if (ui.notesEditor.contains(document.getSelection().anchorNode)) renderNoteTools();
     });
-    for (const b of [ui.noteWrap, ui.noteBold, ui.noteItalic]) b.addEventListener('mousedown', (e) => e.preventDefault());
+    for (const b of [ui.noteWrap, ui.noteBold, ui.noteItalic, ui.noteCopy, ui.noteDelete]) {
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+    }
     ui.noteBold.addEventListener('click', () => format('bold'));
     ui.noteItalic.addEventListener('click', () => format('italic'));
+    ui.noteCopy.addEventListener('click', copyOpenNote);
+    ui.noteDelete.addEventListener('click', deleteOpenNote);
     ui.noteWrap.addEventListener('click', async () => {
       await saveSettings({ notes: { wrap: !state.settings.notes.wrap } });
       renderNoteTools();
     });
-    ui.notesToggle.addEventListener('click', () => setNoteMode(noteMode() === 'rough' ? 'saved' : 'rough'));
-    ui.notesRough.addEventListener('click', () => setNoteMode('rough'));
-    ui.notesSaved.addEventListener('click', () => setNoteMode('saved'));
+
+    // note tiles: click opens, double-click renames, the dashed tile adds
+    ui.noteList.addEventListener('click', (e) => {
+      if (e.target.closest('.tile-input')) return;
+      const t = e.target.closest('.tile');
+      if (!t) return;
+      if (t.dataset.action === 'add') addNote();
+      else openNote(t.dataset.note === 'rough' ? null : t.dataset.note);
+    });
+    ui.noteList.addEventListener('dblclick', (e) => {
+      const t = e.target.closest('.tile');
+      if (!t || !t.dataset.note || t.dataset.note === 'rough' || e.target.closest('.tile-input')) return;
+      openNote(t.dataset.note);
+      state.editingTitle = t.dataset.note;
+      renderNoteList();
+    });
+    ui.noteList.addEventListener('keydown', (e) => {
+      const input = e.target.closest('.tile-input');
+      if (input) {
+        if (e.key === 'Enter') { e.preventDefault(); finishTitle(input, 'enter'); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishTitle(input, 'cancel'); }
+        return;
+      }
+      const t = e.target.closest('.tile');
+      if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); }
+      else if (t && e.key === 'F2' && t.dataset.note && t.dataset.note !== 'rough') {
+        e.preventDefault();
+        t.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      }
+    });
+    ui.noteList.addEventListener('focusout', (e) => {
+      const input = e.target.closest('.tile-input');
+      if (input && state.editingTitle) finishTitle(input, 'blur');
+    });
     ui.zoom.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-zoom]');
       if (b) zoomBy(Number(b.dataset.zoom));
@@ -1133,10 +1388,10 @@
     state.today = boot.today;
     state.clockDay = todayISO();
     state.settings = boot.settings;
-    state.settings.appearance = Object.assign({ theme: 'dark', zoom: 1, accent: null }, state.settings.appearance);
-    state.settings.notes = Object.assign({ wrap: true, mode: 'rough' }, state.settings.notes);
+    state.settings.appearance = Object.assign({ theme: 'dark', list_zoom: ZOOM_DEFAULT, accent: null }, state.settings.appearance);
+    state.settings.notes = Object.assign({ wrap: true }, state.settings.notes);
     state.systemAccent = boot.systemAccent || 'orange';
-    state.savedNote = typeof boot.savedNote === 'string' ? boot.savedNote : '';
+    state.notes = (Array.isArray(boot.notes) ? boot.notes : []).map((n) => ({ id: n.id, title: n.title || '', html: n.html || '' }));
     state.reminder = boot.reminder;
     state.days = boot.days || [];
     state.tags = boot.tags || [];

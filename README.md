@@ -22,10 +22,12 @@ taken from Ubuntu's own palette.
 - **Work and personal lists** for the same day, behind one switch. Only the work list sends reminders.
 - **Progress ring** with done, open and dropped counts.
 - **Calendar** to open any day; a dot marks days that have tasks.
-- **Notes** with bold, italic and word wrap. *Rough* notes belong to the day; *Saved* notes stay the same on
-  every day.
+- **Notes** in two columns. *Rough notes* belong to the day (a new day starts empty). Saved notes are tiles
+  with a title, the same on every day: click a tile to open it, the dashed `+` tile to add one, double-click
+  a title to rename it. Bold, italic, word wrap, and a copy button for the open note.
 - **Reminders** every 1 to 5 hours within your work hours, listing the open work tasks.
-- **Dark and light themes**, Ubuntu's ten accent colours (or none), and zoom (Ctrl + / Ctrl -).
+- **Dark and light themes**, Ubuntu's ten accent colours (or none), and a task text size (Ctrl + / Ctrl -,
+  110% by default) that scales only the checklist.
 - **Local only.** No account, no network, no telemetry.
 
 ## Requirements
@@ -59,8 +61,9 @@ it. See [docs/SETUP.md](docs/SETUP.md) for details, updating, uninstalling and t
 | Ctrl T | tags |
 | Alt Shift Up / Down | move a line with its sub-points |
 | Ctrl Z / Ctrl Shift Z | undo / redo |
-| Ctrl + / Ctrl - / Ctrl 0 | zoom in / out / reset |
+| Ctrl + / Ctrl - / Ctrl 0 | task text larger / smaller / back to 110% |
 | Ctrl B / Ctrl I | bold / italic in notes |
+| Double-click a note tile (or F2) | rename it |
 
 Pasting several lines into the list (a Markdown list, for example) creates one item per line and keeps
 `[ ]` / `[x]` checkboxes and indentation.
@@ -74,9 +77,12 @@ Everything is stored as plain JSON in your home folder, outside the project, so 
 | What | Where |
 | --- | --- |
 | Lists and rough notes, one file per day | `~/.local/share/daily-planner/days/YYYY-MM-DD.json` |
-| Saved notes | `~/.local/share/daily-planner/notes.json` |
+| Saved notes (titled tiles) | `~/.local/share/daily-planner/notes.json` |
 | Settings | `~/.config/daily-planner/settings.json` |
-| Window size, last reminder | `~/.local/state/daily-planner/` |
+| Window size, last reminder, freeze log | `~/.local/state/daily-planner/` |
+
+If the window ever stops answering for more than a quarter of a second, `freezes.log` records where the app
+was (file and function names only, never your text). Include it when reporting a hang.
 
 Files are written atomically (temporary file, then rename) and readable only by you. To back up, copy
 `~/.local/share/daily-planner`.
@@ -84,8 +90,8 @@ Files are written atomically (temporary file, then rename) and readable only by 
 ## How it works
 
 The window is GTK 4 with libadwaita; the interface inside it is HTML, CSS and JavaScript shown by WebKitGTK,
-and served from the app's own folder only. The page talks to Python through a single message bridge, and
-Python reads and writes the files. Reminders come from a systemd user timer that runs `daily-planner --remind`
+and served from the app's own folder only. The page talks to Python through a single message bridge; calls are
+handled one at a time on a background thread, so saving never holds up typing. Reminders come from a systemd user timer that runs `daily-planner --remind`
 every 15 minutes and sends a desktop notification when one is due.
 
 | Path | What |
@@ -95,6 +101,7 @@ every 15 minutes and sends a desktop notification when one is due.
 | `daily_planner/model.py` | list rules shared with the UI (progress, dropped, open tasks) |
 | `daily_planner/reminders.py` | reminder schedule and notification |
 | `daily_planner/paths.py` | where files live |
+| `daily_planner/freezes.py` | the freeze log |
 | `ui/` | the interface, and the bundled Inter font |
 | `data/` | icon, menu entry template, systemd units |
 | `tests/` | unit, end-to-end and real-window tests |

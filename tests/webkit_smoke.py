@@ -1,8 +1,9 @@
 """Smoke test of the real window (GTK + WebKitGTK) against a throwaway data folder.
 
-Opens the app for a few seconds, checks that the page booted through the Python
-bridge, that a save reaches the JSON file, and that the bundled font loaded; then
-writes a screenshot and quits.
+Opens the app for a few seconds and checks, through the real Python bridge: saving a day
+and a saved note, copying to the clipboard, the layout order, theme and task zoom, and
+that the window keeps answering while a bridge call is slow (and that the freeze log
+records a stall). Then writes a screenshot and quits.
 
     python3 tests/webkit_smoke.py [screenshot.png]
 """
@@ -21,10 +22,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from gi.repository import Gio, GLib  # noqa: E402
 
 from daily_planner import app as dt_app  # noqa: E402
-from daily_planner import paths, store  # noqa: E402
+from daily_planner import freezes, paths, reminders, store  # noqa: E402
 
 SHOT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(tempfile.gettempdir(), "daily-planner-webkit.png")
 TODAY = date.today().isoformat()
+
+# Make the reminder check slow, like a stuck `systemctl`, to prove the window keeps answering meanwhile.
+SLOW_STATUS = 1.5
+_status = reminders.status
+_slow_once = {"done": False}
+
+
+def _slow_status(*args, **kwargs):
+    import time
+
+    if not _slow_once["done"] and _seen_ready["yes"]:
+        _slow_once["done"] = True
+        time.sleep(SLOW_STATUS)
+    return _status(*args, **kwargs)
+
+
+_seen_ready = {"yes": False}
+reminders.status = _slow_status
+
+GAPS_MS = []
+_last_tick = [None]
+
+
+def _measure_main_loop():
+    import time
+
+    now = time.monotonic()
+    if _last_tick[0] is not None and _seen_ready["yes"]:
+        GAPS_MS.append((now - _last_tick[0]) * 1000)
+    _last_tick[0] = now
+    return True
 
 CHECK_JS = """
 for (let i = 0; i < 100 && !(window.app && window.app.state().ready); i++) await new Promise(r => setTimeout(r, 50));
@@ -37,14 +69,19 @@ let rejected = '';
 try { await window.Bridge.call('loadDay', { date: '../../etc/passwd' }); } catch (e) { rejected = e.message; }
 await document.fonts.ready;
 const cal = document.querySelector('.cal-day.selected');
-await window.Bridge.call('saveNote', { html: 'Keep <b>this</b>' });
-const order = [...document.querySelector('.column').children].map(n => n.className);
-const look = await window.Bridge.call('saveSettings', { settings: Object.assign({}, s.settings, { appearance: { theme: 'light', zoom: 1.1 } }) });
+await window.Bridge.call('saveNote', { note: { id: 'smoke1', title: 'Keep', html: 'Keep <b>this</b>' } });
+await window.Bridge.call('copyText', { text: 'copied from the smoke test' });
+const order = [...document.querySelector('.top-row').children, document.querySelector('.notes')].map(n => n.className);
+const t0 = performance.now();
+await window.Bridge.call('reminderStatus');   // made slow on purpose (see SLOW_STATUS)
+const slowCallMs = performance.now() - t0;
+const look = await window.Bridge.call('saveSettings', { settings: Object.assign({}, s.settings, { appearance: { theme: 'light', list_zoom: 1.25 } }) });
 document.documentElement.dataset.theme = look.settings.appearance.theme;
 return JSON.stringify({
   native: window.Bridge.native,
   calendarSelected: cal ? cal.dataset.date : null,
   order,
+  slowCallMs,
   accentVar: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
   savedTheme: look.settings.appearance.theme,
   ready: s.ready,
@@ -78,6 +115,7 @@ class SmokeApp(dt_app.Application):
         super().__init__(application_id=paths.APP_ID + ".Smoke", flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.result = None
         self.failed = None
+        self.clipboard = None
 
     def do_activate(self):
         dt_app.Application.do_activate(self)
@@ -94,7 +132,13 @@ class SmokeApp(dt_app.Application):
         from gi.repository import WebKit
 
         if event == WebKit.LoadEvent.FINISHED:
-            view.call_async_javascript_function(CHECK_JS, -1, None, None, None, None, self._on_checked)
+            GLib.timeout_add(3500, self._run_checks)  # past start-up (freezes.STARTUP_GRACE)
+
+    def _run_checks(self):
+        _seen_ready["yes"] = True
+        GLib.timeout_add(20, _measure_main_loop)
+        self.window.view.call_async_javascript_function(CHECK_JS, -1, None, None, None, None, self._on_checked)
+        return False
 
     def _on_checked(self, view, res):
         from gi.repository import Adw
@@ -108,6 +152,13 @@ class SmokeApp(dt_app.Application):
             return
         self.result["nativeZoom"] = round(view.get_zoom_level(), 2)
         self.result["windowDark"] = Adw.StyleManager.get_default().get_dark()
+        self.window.get_clipboard().read_text_async(None, self._on_clipboard)
+
+    def _on_clipboard(self, clipboard, res):
+        try:
+            self.clipboard = clipboard.read_text_finish(res)
+        except GLib.Error as exc:
+            self.clipboard = "error: " + exc.message
         GLib.timeout_add(900, self._snapshot)
 
     def _snapshot(self):
@@ -124,6 +175,22 @@ class SmokeApp(dt_app.Application):
         win.close()  # goes through the normal close path (flush, window size)
         GLib.timeout_add(2500, lambda: (self.quit(), False)[1])
         return False
+
+
+def freeze_log_records_a_stall() -> bool:
+    import time
+
+    loop = GLib.MainLoop()
+
+    def stall():
+        time.sleep(0.5)  # the main thread is blocked here, as a hung save would be
+        GLib.timeout_add(300, loop.quit)
+        return False
+
+    GLib.timeout_add(200, stall)
+    loop.run()
+    text = freezes.log_path().read_text() if freezes.log_path().exists() else ""
+    return "in stall" in text and "answered again" in text
 
 
 def main() -> int:
@@ -152,14 +219,29 @@ def main() -> int:
         problems.append("window size was not saved on close")
     if r["calendarSelected"] != TODAY:
         problems.append("calendar does not show today as selected")
-    if not (r["savedTheme"] == "light" and r["nativeZoom"] == 1.1 and r["windowDark"] is False):
-        problems.append("theme/zoom from the page did not reach the window")
-    if json.loads((Path(HOME) / "config" / "settings.json").read_text())["appearance"] != {"theme": "light", "zoom": 1.1, "accent": None}:
+    if not (r["savedTheme"] == "light" and r["windowDark"] is False):
+        problems.append("theme from the page did not reach the window")
+    if r["nativeZoom"] != 1.0:
+        problems.append("the whole window is zoomed; only the task list should be")
+    if json.loads((Path(HOME) / "config" / "settings.json").read_text())["appearance"] != {"theme": "light", "list_zoom": 1.25, "accent": None}:
         problems.append("appearance was not saved to settings.json")
-    if store.load_saved_note() != "Keep <b>this</b>":
+    if [(n["title"], n["html"]) for n in store.load_notes()] != [("Keep", "Keep <b>this</b>")]:
         problems.append("saved note did not reach notes.json")
     if r["order"] != ["progress", "calendar", "notes"]:
-        problems.append(f"right column order is {r['order']}")
+        problems.append(f"right side order is {r['order']}")
+    if smoke.clipboard != "copied from the smoke test":
+        problems.append(f"copy did not reach the clipboard ({smoke.clipboard!r})")
+    if r["slowCallMs"] < SLOW_STATUS * 1000 * 0.9:
+        problems.append("the slow call was not slow; the freeze check proves nothing")
+    worst_gap, ticks = max(GAPS_MS), len(GAPS_MS)
+    if worst_gap > 250:
+        problems.append(f"window froze for {worst_gap:.0f} ms during a slow bridge call")
+    if freezes.log_path().exists():
+        problems.append("freeze log has entries: " + freezes.log_path().read_text()[:300])
+    # And the log itself works: hold the main thread for 0.5 s and look for the entry.
+    if not freeze_log_records_a_stall():
+        problems.append("a 0.5 s stall was not written to the freeze log")
+    print(f"main loop: longest gap {worst_gap:.0f} ms over {ticks} ticks, while one bridge call took {r['slowCallMs']:.0f} ms")
     if r["accentVar"].lower() != dt_app.ACCENT_COLORS[dt_app.system_accent()].lower():
         problems.append(f"accent {r['accentVar']} does not follow the system accent")
     print("screenshot:", SHOT)
