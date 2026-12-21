@@ -38,6 +38,7 @@
     theme: $('theme'), zoom: $('zoom'), zoomValue: $('zoom-value'), accents: $('accents'), accentName: $('accent-name'),
     notesEditor: $('notes-editor'), noteList: $('note-list'), noteName: $('note-name'),
     noteWrap: $('note-wrap'), noteBold: $('note-bold'), noteItalic: $('note-italic'), noteCopy: $('note-copy'), noteDelete: $('note-delete'),
+    boardGrid: $('board-grid'), boardHint: $('board-hint'),
     workBtn: $('mode-work'), personalBtn: $('mode-personal'), toggle: $('mode-toggle'),
     calMonth: $('cal-month'), calPrev: $('cal-prev'), calNext: $('cal-next'), calToday: $('cal-today'),
     calWeekdays: $('cal-weekdays'), calGrid: $('cal-grid'),
@@ -79,6 +80,11 @@
     noteTimers: {},
     noteSaving: Promise.resolve(),
     deleteTimer: null,
+    stickies: [],         // sticky notes: { id, text, fresh? } in board order
+    editingSticky: null,  // id of the note being edited
+    stickyDirty: false,
+    stickyTimer: null,
+    stickySaving: Promise.resolve(),
   };
 
   // ---------------------------------------------------------------- helpers
@@ -121,10 +127,21 @@
   }
 
   /** Text in the top-right status slot; with `ms` it clears itself. */
-  function showStatus(text, ms) {
+  /** Text in the top-right status slot. With `ms` it clears itself; `action` adds a button (e.g. Undo). */
+  function showStatus(text, ms, action) {
     clearTimeout(state.statusTimer);
-    ui.status.textContent = text || '';
-    if (ms) state.statusTimer = setTimeout(() => { ui.status.textContent = ''; }, ms);
+    ui.status.replaceChildren(document.createTextNode(text || ''));
+    if (action) {
+      const b = node('button', 'link status-action', action.label);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        clearTimeout(state.statusTimer);
+        ui.status.replaceChildren();
+        action.run();
+      });
+      ui.status.appendChild(b);
+    }
+    if (ms) state.statusTimer = setTimeout(() => ui.status.replaceChildren(), ms);
   }
 
   // ---------------------------------------------------------------- rendering
@@ -738,6 +755,212 @@
   }
 
 
+  // ---------------------------------------------------------------- sticky board
+  // The same notes on every day. Double-click edits a note in place (plain text); the note keeps its
+  // size. The x removes it at once, with Undo in the status line for a few seconds.
+
+  const STICKY_X_SVG = '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7"/></svg>';
+  const UNDO_MS = 5000;
+  const findSticky = (id) => state.stickies.find((s) => s.id === id);
+  const cardFor = (id) => ui.boardGrid.querySelector(`.sticky[data-id="${CSS.escape(id)}"]`);
+
+  function renderBoard() {
+    const frag = document.createDocumentFragment();
+    for (const s of state.stickies) frag.appendChild(stickyCard(s));
+    const add = node('button', 'sticky add');
+    add.type = 'button';
+    add.dataset.action = 'add';
+    add.setAttribute('aria-label', 'New sticky note');
+    add.title = 'New sticky note';
+    add.innerHTML = ADD_SVG; // static markup
+    frag.appendChild(add);
+    ui.boardGrid.replaceChildren(frag);
+    renderBoardHint();
+  }
+
+  function stickyCard(s) {
+    const card = node('div', 'sticky');
+    card.dataset.id = s.id;
+    card.tabIndex = 0;
+    card.setAttribute('role', 'listitem');
+    const text = node('div', 'sticky-text', s.text);
+    text.spellcheck = false;
+    const x = node('button', 'sticky-x');
+    x.type = 'button';
+    x.tabIndex = -1;
+    x.setAttribute('aria-label', 'Remove sticky note');
+    x.title = 'Remove';
+    x.innerHTML = STICKY_X_SVG; // static markup
+    card.append(text, x);
+    return card;
+  }
+
+  function renderBoardHint() {
+    ui.boardHint.textContent = state.stickies.length ? 'Double-click to edit' : 'Click + to add a note';
+  }
+
+  /** The text as typed: line breaks kept, nothing else. */
+  function stickyTextOf(el) {
+    return el.innerText.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+  }
+
+  function startSticky(id, at) {
+    if (state.editingSticky && state.editingSticky !== id) stopSticky();
+    const card = cardFor(id);
+    if (!card) return;
+    const text = card.querySelector('.sticky-text');
+    state.editingSticky = id;
+    card.classList.add('editing');
+    text.contentEditable = 'plaintext-only';
+    if (text.contentEditable !== 'plaintext-only') text.contentEditable = 'true'; // older engines; paste is handled below
+    text.focus({ preventScroll: true });
+    let range = at && document.caretRangeFromPoint ? document.caretRangeFromPoint(at.x, at.y) : null;
+    if (!range || !text.contains(range.startContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(text);
+      range.collapse(false);
+    }
+    const sel = document.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    card.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** Leave editing. A new note left empty is dropped; anything else is saved. */
+  function stopSticky() {
+    const id = state.editingSticky;
+    if (!id) return;
+    state.editingSticky = null;
+    const card = cardFor(id);
+    const s = findSticky(id);
+    if (!card || !s) return;
+    const text = card.querySelector('.sticky-text');
+    s.text = stickyTextOf(text).replace(/\s+$/, '');
+    text.contentEditable = 'false';
+    text.scrollTop = 0;
+    card.classList.remove('editing');
+    if (s.fresh && !s.text.trim()) {
+      state.stickies = state.stickies.filter((x) => x !== s);
+      card.remove(); // not a full re-render: a click that caused this blur must still land
+      renderBoardHint();
+      return;
+    }
+    s.fresh = false;
+    if (text.textContent !== s.text) text.textContent = s.text;
+    saveStickiesSoon(0);
+  }
+
+  function addSticky() {
+    stopSticky();
+    const s = { id: M.uid(), text: '', fresh: true };
+    state.stickies.push(s);
+    renderBoard();
+    startSticky(s.id);
+  }
+
+  function removeSticky(id) {
+    const at = state.stickies.findIndex((s) => s.id === id);
+    if (at < 0) return;
+    if (state.editingSticky === id) state.editingSticky = null;
+    const [s] = state.stickies.splice(at, 1);
+    const card = cardFor(id);
+    if (card) card.remove();
+    renderBoardHint();
+    if (s.fresh && !s.text.trim()) return; // an empty new note was never saved
+    saveStickiesSoon(0);
+    showStatus('Note removed', UNDO_MS, {
+      label: 'Undo',
+      run: () => {
+        if (findSticky(s.id)) return;
+        state.stickies.splice(Math.min(at, state.stickies.length), 0, Object.assign(s, { fresh: false }));
+        renderBoard();
+        saveStickiesSoon(0);
+      },
+    });
+  }
+
+  function saveStickiesSoon(delay) {
+    state.stickyDirty = true;
+    clearTimeout(state.stickyTimer);
+    state.stickyTimer = setTimeout(saveStickies, delay == null ? SAVE_DELAY : delay);
+  }
+
+  function saveStickies() {
+    clearTimeout(state.stickyTimer);
+    state.stickyTimer = null;
+    if (!state.stickyDirty) return state.stickySaving;
+    state.stickyDirty = false;
+    const list = state.stickies
+      .filter((s) => !(s.fresh && !s.text.trim()))
+      .map((s) => ({ id: s.id, text: s.text }));
+    state.stickySaving = state.stickySaving
+      .then(() => bridge.call('saveStickies', { stickies: list }))
+      .catch((err) => {
+        console.error(err);
+        state.stickyDirty = true;
+        showStatus('Sticky notes not saved, retrying');
+        state.stickyTimer = setTimeout(saveStickies, 3000);
+      });
+    return state.stickySaving;
+  }
+
+  function wireBoard() {
+    const grid = ui.boardGrid;
+    grid.addEventListener('mousedown', (e) => {
+      // the x and + act on click; keep the caret where it is meanwhile
+      if (e.target.closest('.sticky-x, .sticky.add')) e.preventDefault();
+    });
+    grid.addEventListener('click', (e) => {
+      const x = e.target.closest('.sticky-x');
+      if (x) {
+        removeSticky(x.closest('.sticky').dataset.id);
+        return;
+      }
+      if (e.target.closest('.sticky.add')) addSticky();
+    });
+    grid.addEventListener('dblclick', (e) => {
+      const card = e.target.closest('.sticky:not(.add)');
+      if (!card || e.target.closest('.sticky-x') || card.classList.contains('editing')) return;
+      startSticky(card.dataset.id, { x: e.clientX, y: e.clientY });
+    });
+    grid.addEventListener('input', (e) => {
+      const card = e.target.closest('.sticky');
+      const s = card && findSticky(card.dataset.id);
+      if (!s) return;
+      s.text = stickyTextOf(e.target);
+      if (!s.fresh || s.text.trim()) {
+        s.fresh = false;
+        saveStickiesSoon();
+      }
+    });
+    grid.addEventListener('paste', (e) => {
+      if (!e.target.closest('.sticky.editing')) return;
+      e.preventDefault(); // plain text only
+      const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+      if (text) document.execCommand('insertText', false, text);
+    });
+    grid.addEventListener('keydown', (e) => {
+      const card = e.target.closest('.sticky:not(.add)');
+      if (!card) return;
+      if (card.classList.contains('editing')) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          stopSticky();
+          card.focus();
+        }
+        return;
+      }
+      if (e.target === card && (e.key === 'Enter' || e.key === 'F2')) {
+        e.preventDefault();
+        startSticky(card.dataset.id);
+      }
+    });
+    grid.addEventListener('focusout', (e) => {
+      if (e.target.classList.contains('sticky-text') && state.editingSticky) stopSticky();
+    });
+  }
+
   // ---------------------------------------------------------------- saving
 
   function scheduleSave() {
@@ -772,7 +995,13 @@
   /** Save everything pending (on close, before changing day, before sending a reminder). */
   function flush() {
     commitEditor();
-    return Promise.all([save(), saveNotes()]);
+    if (state.editingSticky) {
+      const card = cardFor(state.editingSticky);
+      const s = findSticky(state.editingSticky);
+      if (card && s) s.text = stickyTextOf(card.querySelector('.sticky-text'));
+      if (s && s.text.trim()) { s.fresh = false; state.stickyDirty = true; }
+    }
+    return Promise.all([save(), saveNotes(), saveStickies()]);
   }
 
   // ---------------------------------------------------------------- list editing
@@ -1309,6 +1538,7 @@
       const input = e.target.closest('.tile-input');
       if (input && state.editingTitle) finishTitle(input, 'blur');
     });
+    wireBoard();
     ui.zoom.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-zoom]');
       if (b) zoomBy(Number(b.dataset.zoom));
@@ -1392,6 +1622,7 @@
     state.settings.notes = Object.assign({ wrap: true }, state.settings.notes);
     state.systemAccent = boot.systemAccent || 'orange';
     state.notes = (Array.isArray(boot.notes) ? boot.notes : []).map((n) => ({ id: n.id, title: n.title || '', html: n.html || '' }));
+    state.stickies = (Array.isArray(boot.stickies) ? boot.stickies : []).map((s) => ({ id: s.id, text: s.text || '' }));
     state.reminder = boot.reminder;
     state.days = boot.days || [];
     state.tags = boot.tags || [];
@@ -1399,6 +1630,7 @@
     applyAppearance();
     await openDate(state.today, { flush: false });
     renderNotes();
+    renderBoard();
     if (document.fonts && document.fonts.ready) await document.fonts.ready;
     autosizeAll();
     state.ready = true;

@@ -2,6 +2,7 @@
 
     ~/.local/share/daily-planner/days/YYYY-MM-DD.json   one file per day: work and personal lists, rough notes
     ~/.local/share/daily-planner/notes.json             saved notes (the same on every day)
+    ~/.local/share/daily-planner/stickies.json          sticky notes (the same on every day)
     ~/.config/daily-planner/settings.json               reminders, appearance, notes options
     ~/.local/state/daily-planner/window.json            last window size
     ~/.local/state/daily-planner/reminder.json          when the last reminder went out
@@ -259,6 +260,72 @@ def save_note(raw) -> dict:
         notes[notes.index(existing)] = note
     _write_notes(notes)
     return note
+
+
+# ---------------------------------------------------------------- sticky notes (the same on every day)
+#   stickies.json: {"version": 1, "notes": [{"id", "text", "created_at", "updated_at"}]}, in board order.
+
+MAX_STICKIES = 200
+MAX_STICKY_TEXT = 2000
+
+
+def _stickies_path() -> Path:
+    return paths.data_dir() / "stickies.json"
+
+
+def _sticky_text(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.replace("\r\n", "\n").replace("\r", "\n")[:MAX_STICKY_TEXT]
+
+
+def load_stickies() -> list[dict]:
+    raw = read_json(_stickies_path())
+    entries = raw.get("notes") if isinstance(raw, dict) else None
+    stickies, seen = [], set()
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not model.valid_id(entry["id"]):
+            continue
+        if entry["id"] in seen:
+            continue
+        seen.add(entry["id"])
+        created = entry.get("created_at") if isinstance(entry.get("created_at"), str) else _stamp()
+        stickies.append({
+            "id": entry["id"],
+            "text": _sticky_text(entry.get("text")),
+            "created_at": created,
+            "updated_at": entry.get("updated_at") if isinstance(entry.get("updated_at"), str) else created,
+        })
+    return stickies[:MAX_STICKIES]
+
+
+def save_stickies(raw) -> list[dict]:
+    """Replace the board with this list (order kept). Times are kept for notes whose text did not change."""
+    if not isinstance(raw, list):
+        raise ValueError("stickies must be a list")
+    if len(raw) > MAX_STICKIES:
+        raise ValueError(f"at most {MAX_STICKIES} sticky notes")
+    old = {s["id"]: s for s in load_stickies()}
+    stickies, seen = [], set()
+    for entry in raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not model.valid_id(entry["id"]):
+            raise ValueError("each sticky note needs a valid id")
+        if entry["id"] in seen:
+            raise ValueError(f"duplicate sticky note id: {entry['id']}")
+        seen.add(entry["id"])
+        text = _sticky_text(entry.get("text"))
+        before = old.get(entry["id"])
+        now = _stamp()
+        stickies.append({
+            "id": entry["id"],
+            "text": text,
+            "created_at": before["created_at"] if before else now,
+            "updated_at": before["updated_at"] if before and before["text"] == text else now,
+        })
+    path = _stickies_path()
+    if stickies or path.exists():  # an empty board does not create a file
+        write_json(path, {"version": 1, "notes": stickies})
+    return stickies
 
 
 def delete_note(note_id) -> bool:

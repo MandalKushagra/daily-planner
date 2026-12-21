@@ -330,13 +330,18 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 
 /* ------------------------------------------------------------ right: progress, calendar, notes */
 
+/* The right half: the Work / Personal switch, then three equal parts (progress and calendar, notes,
+   sticky board). A part never gets smaller than its minimum; when the window is too short for all
+   three, the right half scrolls instead. */
 .right {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: auto repeat(3, 1fr);  /* 1fr = minmax(auto, 1fr): equal, but never below a part's minimum */
   min-width: 0;
+  min-height: 0;
   overflow-y: auto;
-  padding: 18px 44px 24px;
+  padding: 18px 44px 22px;
 }
+.right > .notes, .right > .board { min-height: var(--part-min, 210px); }
 
 /* Progress and calendar side by side, each centred in its half; they stack when the half is narrow. */
 .top-row {
@@ -344,9 +349,8 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-around;
-  gap: 28px 32px;
-  margin-top: 30px;
-  flex: none;
+  gap: 20px 32px;
+  padding: 6px 0 16px;  /* its minimum is its content: the top part is never squeezed */
 }
 
 .summary-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 28px; flex: none; }
@@ -375,7 +379,8 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 }
 .toggle[aria-checked="true"] span { transform: translateX(12px); }
 
-.calendar { flex: 0 1 330px; min-width: 270px; }
+/* Bases are the smallest comfortable widths, so the two only wrap when even those don't fit; then they grow. */
+.calendar { flex: 1 1 270px; min-width: 270px; max-width: 340px; }
 
 .cal-head { display: flex; align-items: center; gap: 6px; height: 24px; }
 .cal-month { color: var(--fg); font-weight: 500; margin-right: 10px; min-width: 116px; }
@@ -443,8 +448,9 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
   align-items: center;
   justify-content: center;
   gap: 20px 28px;
-  flex: 0 1 360px;
+  flex: 1 1 300px;
   min-width: 300px;
+  max-width: 380px;
 }
 
 .ring { position: relative; width: 116px; height: 116px; flex: none; }
@@ -480,12 +486,9 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 /* notes: titles on the left, the open note on the right. "Rough notes" belongs to the day; the
    other tiles are saved notes, the same on every day. */
 .notes {
-  flex: 1 0 240px;
   display: flex;
   gap: 22px;
-  min-height: 240px;
-  margin-top: 30px;
-  padding-top: 24px;
+  padding: 18px 0 16px;
   border-top: 1px solid var(--line);
 }
 
@@ -497,8 +500,12 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
-  padding: 1px 4px 4px 1px; /* room for the outlines */
+  min-height: 0;
+  padding: 1px 4px 0 1px; /* room for the outlines */
 }
+/* the + tile stays in view at the bottom of the column, however many notes there are */
+.note-list .tile.add { position: sticky; bottom: 0; z-index: 1; background: var(--bg); }
+.note-list .tile.add:hover { background: var(--bg); }
 .tile {
   position: relative;
   flex: none;
@@ -589,11 +596,12 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 .tool.bold { font-weight: 700; letter-spacing: 0; font-size: 11px; }
 .tool.italic { font-style: italic; letter-spacing: 0; font-size: 11px; font-family: Georgia, "Times New Roman", serif; }
 
+.note-pane { min-height: 0; }
 .notes-editor {
   --note-line: 22px;
   position: relative;
   flex: 1 1 auto;
-  min-height: 88px;
+  min-height: 0;
   margin-top: 12px;
   overflow: auto;
   font-size: 13px;
@@ -615,6 +623,102 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 .notes-editor b, .notes-editor strong { font-weight: 600; }
 .notes-editor:focus-visible { outline: none; }
 .notes-editor.blank::before { content: attr(data-placeholder); color: var(--fg-4); pointer-events: none; position: absolute; }
+
+/* ------------------------------------------------------------ sticky board */
+
+.board {
+  display: flex;
+  flex-direction: column;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.board-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 22px; flex: none; }
+.board-title, .board-hint { font-size: var(--label); letter-spacing: 0.12em; text-transform: uppercase; }
+.board-title { color: var(--fg-3); }
+.board-hint { color: var(--fg-4); }
+.board-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin-top: 12px;
+  padding: 2px 6px 6px 2px;   /* room for the editing outline */
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 126px;      /* every note is the same size */
+  gap: 14px;
+  align-content: start;
+}
+
+/* A card tinted with the accent colour (with Mono it is a plain grey card) */
+:root { --sticky-tint: 14%; --sticky-tint-hover: 19%; }
+:root[data-theme="light"] { --sticky-tint: 11%; --sticky-tint-hover: 15%; }
+.sticky {
+  position: relative;
+  min-width: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) var(--sticky-tint), var(--raise-1));
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.sticky:hover { background: color-mix(in srgb, var(--accent) var(--sticky-tint-hover), var(--raise-1)); }
+.sticky.editing {
+  background: color-mix(in srgb, var(--accent) var(--sticky-tint-hover), var(--raise-1));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.sticky:focus-visible { outline: 1px solid var(--fg-3); outline-offset: 2px; }
+.sticky-text {
+  height: 100%;
+  padding: 14px 30px 14px 16px;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 300;
+  line-height: 1.6;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: default;
+  user-select: none;
+  /* longer text fades out at the bottom; the note never grows */
+  -webkit-mask-image: linear-gradient(to bottom, #000 74%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 74%, transparent 100%);
+}
+.sticky.editing .sticky-text {
+  overflow-y: auto;
+  cursor: text;
+  user-select: text;
+  caret-color: var(--accent);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.sticky-text:focus-visible { outline: none; }
+.sticky-x {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--fg-3);
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+.sticky-x svg { width: 8px; height: 8px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+.sticky:hover .sticky-x, .sticky:focus-within .sticky-x, .sticky.editing .sticky-x { opacity: 1; }
+.sticky-x:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.sticky.add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px dashed var(--line-2);
+  color: var(--fg-3);
+}
+.sticky.add:hover { background: transparent; border-color: var(--fg-3); color: var(--fg); }
+.sticky.add svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.3; }
+
+.status-action { margin-left: 10px; }
 
 /* ------------------------------------------------------------ drawer */
 
@@ -709,4 +813,39 @@ option { background: var(--surface); color: var(--fg); }
   .ring { width: 104px; height: 104px; }
   .ring-value { font-size: 28px; }
   .notes { gap: 16px; }
+  .board-grid { gap: 10px; }
+}
+
+/* narrower windows: the counts go under the ring, so progress and calendar stay side by side */
+@media (max-width: 1300px) {
+  .progress { flex: 0 0 auto; min-width: 0; flex-direction: column; gap: 12px; }
+  .details { flex: none; width: 150px; min-width: 0; }
+  .details-title { display: none; }
+  .details dl { margin-top: 0; }
+  .calendar { flex: 0 1 300px; min-width: 250px; }
+}
+
+/* shorter windows: a more compact calendar and ring so the three parts still fit */
+@media (max-height: 900px) {
+  .right { padding-top: 14px; padding-bottom: 16px; }
+  .top-row { padding: 2px 0 12px; }
+  .cal-day { height: 28px; }
+  .cal-day span { width: 24px; height: 24px; }
+  .cal-weekdays { margin-top: 8px; }
+  .cal-grid { margin-top: 4px; }
+  .ring { width: 100px; height: 100px; }
+  .ring-value { font-size: 27px; }
+  .details dl { gap: 7px 20px; margin-top: 12px; }
+  .notes, .board { padding-top: 14px; }
+  .board-grid { grid-auto-rows: 112px; }
+  :root { --part-min: 180px; }
+}
+@media (max-height: 800px) {
+  .cal-day { height: 26px; }
+  .cal-day span { width: 23px; height: 23px; }
+  .cal-day.has::after { bottom: -1px; }
+  .ring { width: 92px; height: 92px; }
+  .ring-value { font-size: 25px; }
+  .details dl { gap: 5px 18px; }
+  .board-grid { grid-auto-rows: 104px; gap: 10px; }
 }

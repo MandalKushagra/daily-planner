@@ -91,6 +91,14 @@
         <div class="notes-editor" id="notes-editor" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Note"></div>
       </div>
     </section>
+
+    <section class="board" aria-label="Sticky notes">
+      <div class="board-head">
+        <span class="board-title">Sticky notes</span>
+        <span class="board-hint" id="board-hint"></span>
+      </div>
+      <div class="board-grid" id="board-grid" role="list" aria-label="Sticky notes"></div>
+    </section>
   </aside>
 
   <div class="scrim" id="scrim"></div>
@@ -163,12 +171,14 @@
         <dt>Ctrl 0</dt><dd>Reset to 110%</dd>
         <dt>Ctrl B / Ctrl I</dt><dd>Bold / italic in notes</dd>
         <dt>Double-click a note</dt><dd>Rename</dd>
+        <dt>Double-click a sticky</dt><dd>Edit</dd>
+        <dt>Esc</dt><dd>Stop editing a sticky</dd>
       </dl>
     </section>
 
     <section class="drawer-section">
       <h2 class="drawer-title">Data</h2>
-      <p class="note">Plain JSON: one file per day (lists and rough notes), saved notes in notes.json.</p>
+      <p class="note">Plain JSON: one file per day (lists and rough notes), saved notes in notes.json, sticky notes in stickies.json.</p>
       <div class="setting">
         <span class="setting-value path" id="data-dir"></span>
         <button class="link" id="open-data" type="button">Open</button>

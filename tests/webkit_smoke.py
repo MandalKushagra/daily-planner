@@ -71,7 +71,9 @@ await document.fonts.ready;
 const cal = document.querySelector('.cal-day.selected');
 await window.Bridge.call('saveNote', { note: { id: 'smoke1', title: 'Keep', html: 'Keep <b>this</b>' } });
 await window.Bridge.call('copyText', { text: 'copied from the smoke test' });
-const order = [...document.querySelector('.top-row').children, document.querySelector('.notes')].map(n => n.className);
+const board = await window.Bridge.call('saveStickies', { stickies: [{ id: 'k1', text: 'Standup 10:30' }, { id: 'k2', text: 'two\\nlines' }] });
+const boardCards = document.querySelectorAll('#board-grid .sticky').length;
+const order = [...document.querySelector('.top-row').children, document.querySelector('.notes'), document.querySelector('.board')].map(n => n.className);
 const t0 = performance.now();
 await window.Bridge.call('reminderStatus');   // made slow on purpose (see SLOW_STATUS)
 const slowCallMs = performance.now() - t0;
@@ -81,6 +83,8 @@ return JSON.stringify({
   native: window.Bridge.native,
   calendarSelected: cal ? cal.dataset.date : null,
   order,
+  boardSaved: board.stickies.map(s => s.text),
+  boardCards,
   slowCallMs,
   accentVar: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
   savedTheme: look.settings.appearance.theme,
@@ -152,6 +156,8 @@ class SmokeApp(dt_app.Application):
             return
         self.result["nativeZoom"] = round(view.get_zoom_level(), 2)
         self.result["windowDark"] = Adw.StyleManager.get_default().get_dark()
+        # On Wayland only a focused window may take the clipboard; note whether we had focus.
+        self.result["windowFocused"] = self.window.is_active()
         self.window.get_clipboard().read_text_async(None, self._on_clipboard)
 
     def _on_clipboard(self, clipboard, res):
@@ -227,10 +233,20 @@ def main() -> int:
         problems.append("appearance was not saved to settings.json")
     if [(n["title"], n["html"]) for n in store.load_notes()] != [("Keep", "Keep <b>this</b>")]:
         problems.append("saved note did not reach notes.json")
-    if r["order"] != ["progress", "calendar", "notes"]:
+    if r["order"] != ["progress", "calendar", "notes", "board"]:
         problems.append(f"right side order is {r['order']}")
+    if r["boardCards"] != 1:
+        problems.append(f"an empty board should show only the + card, got {r['boardCards']} cards")
+    sticky_file = Path(HOME) / "data" / "stickies.json"
+    if r["boardSaved"] != ["Standup 10:30", "two\nlines"] or [s["text"] for s in store.load_stickies()] != r["boardSaved"]:
+        problems.append("sticky notes did not reach stickies.json")
+    elif oct(sticky_file.stat().st_mode & 0o777) != "0o600":
+        problems.append("stickies.json is readable by others")
     if smoke.clipboard != "copied from the smoke test":
-        problems.append(f"copy did not reach the clipboard ({smoke.clipboard!r})")
+        if r.get("windowFocused"):
+            problems.append(f"copy did not reach the clipboard ({smoke.clipboard!r})")
+        else:
+            print("note: the test window did not get focus (another window was in use), so the clipboard was not checked")
     if r["slowCallMs"] < SLOW_STATUS * 1000 * 0.9:
         problems.append("the slow call was not slow; the freeze check proves nothing")
     worst_gap, ticks = max(GAPS_MS), len(GAPS_MS)

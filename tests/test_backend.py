@@ -199,6 +199,51 @@ class StoreTests(IsolatedHome):
         self.assertEqual(store.load_last_reminder(), when)
 
 
+class StickyTests(IsolatedHome):
+    def test_empty_board_writes_no_file(self):
+        self.assertEqual(store.load_stickies(), [])
+        self.assertEqual(store.save_stickies([]), [])
+        self.assertFalse((paths.data_dir() / "stickies.json").exists())
+
+    def test_order_text_and_times(self):
+        first = store.save_stickies([{"id": "s1", "text": "Call\r\nvendor"}, {"id": "s2", "text": "Standup"}])
+        self.assertEqual([(s["id"], s["text"]) for s in first], [("s1", "Call\nvendor"), ("s2", "Standup")])
+        again = store.save_stickies([{"id": "s2", "text": "Standup 10:30"}, {"id": "s1", "text": "Call\nvendor"}])
+        self.assertEqual([s["id"] for s in again], ["s2", "s1"], "board order is kept")
+        s1_before = next(s for s in first if s["id"] == "s1")
+        s1_after = next(s for s in again if s["id"] == "s1")
+        self.assertEqual(s1_after["updated_at"], s1_before["updated_at"], "unchanged text keeps its time")
+        self.assertEqual(s1_after["created_at"], s1_before["created_at"])
+        self.assertEqual(store.load_stickies(), again)
+        path = paths.data_dir() / "stickies.json"
+        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(json.loads(path.read_text())["version"], 1)
+
+    def test_removing_the_last_note_keeps_an_empty_file(self):
+        store.save_stickies([{"id": "s1", "text": "x"}])
+        self.assertEqual(store.save_stickies([]), [])
+        self.assertEqual(store.load_stickies(), [])
+
+    def test_bad_input(self):
+        for bad in (None, "x", {"id": "s1"}):
+            with self.assertRaises(ValueError):
+                store.save_stickies(bad)
+        for bad in ([{"id": "../x", "text": "a"}], [{"text": "no id"}], [{"id": "s1"}, {"id": "s1"}]):
+            with self.assertRaises(ValueError):
+                store.save_stickies(bad)
+        with self.assertRaises(ValueError):
+            store.save_stickies([{"id": f"s{i}", "text": ""} for i in range(store.MAX_STICKIES + 1)])
+        long = store.save_stickies([{"id": "s1", "text": "y" * 5000}])
+        self.assertEqual(len(long[0]["text"]), store.MAX_STICKY_TEXT)
+
+    def test_unreadable_entries_are_skipped_on_load(self):
+        paths.data_dir().mkdir(parents=True, exist_ok=True)
+        (paths.data_dir() / "stickies.json").write_text(json.dumps({"version": 1, "notes": [
+            {"id": "ok", "text": "fine"}, {"id": "bad id", "text": "x"}, "junk", {"id": "ok", "text": "dup"}, {"id": "n2", "text": 7},
+        ]}))
+        self.assertEqual([(s["id"], s["text"]) for s in store.load_stickies()], [("ok", "fine"), ("n2", "")])
+
+
 class ReminderTests(IsolatedHome):
     REM = {"enabled": True, "every_hours": 3, "from": "10:00", "to": "19:00"}
 

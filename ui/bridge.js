@@ -44,6 +44,13 @@
         },
         notes: { wrap: true },
       },
+      stickies: sample ? [
+        { id: 'k1', text: 'Call the vendor about the invoice' },
+        { id: 'k2', text: 'Standup 10:30' },
+        { id: 'k3', text: 'Before release:\nrun the tests\nupdate the changelog\nask QA for sign-off\ntag the build' },
+        { id: 'k4', text: 'Book the team lunch for Friday' },
+        { id: 'k5', text: 'Ideas\na shortcut to copy today\u2019s list' },
+      ] : [],
       copied: null,
       saves: 0,
     };
@@ -60,7 +67,7 @@
     };
     const methods = {
       init: () => ({
-        today, settings: copy(db.settings), systemAccent: 'prussiangreen', notes: copy(db.notes),
+        today, settings: copy(db.settings), systemAccent: 'prussiangreen', notes: copy(db.notes), stickies: copy(db.stickies),
         reminder: reminder(), dataDir: '~/.local/share/daily-planner/days', ...overview(),
       }),
       loadDay: (p) => copy(db.days[p.date] || blankDay(p.date)),
@@ -73,6 +80,7 @@
       },
       deleteNote: (p) => { const n = db.notes.length; db.notes = db.notes.filter((x) => x.id !== p.id); return { deleted: db.notes.length < n }; },
       copyText: (p) => { db.copied = p.text; return { copied: true }; },
+      saveStickies: (p) => { db.stickies = copy(p.stickies); return { stickies: copy(db.stickies) }; },
       overview,
       saveSettings: (p) => { db.settings = copy(p.settings); return { settings: copy(db.settings), reminder: reminder() }; },
       reminderStatus: reminder,

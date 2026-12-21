@@ -2,7 +2,7 @@
 
 A small, quiet desktop app for planning a work day on Ubuntu. Each day gets one page: the date as the title,
 a nested checklist that you type like a Google Docs list, the day's progress, a calendar to move between days,
-and a notes area. It reminds you of what is still open every few hours, and keeps everything in plain JSON files
+notes, and a board of sticky notes. It reminds you of what is still open every few hours, and keeps everything in plain JSON files
 on your own machine.
 
 ![Daily Planner, dark theme with the Prussian green accent](docs/screenshot.png)
@@ -25,6 +25,9 @@ taken from Ubuntu's own palette.
 - **Notes** in two columns. *Rough notes* belong to the day (a new day starts empty). Saved notes are tiles
   with a title, the same on every day: click a tile to open it, the dashed `+` tile to add one, double-click
   a title to rename it. Bold, italic, word wrap, and a copy button for the open note.
+- **Sticky board** under the notes: short notes in a three-column grid, the same on every day. The dashed `+`
+  card adds one, double-click edits it in place, the small `×` removes it (with Undo for a few seconds). Every
+  note is the same size; longer text fades out at the bottom.
 - **Reminders** every 1 to 5 hours within your work hours, listing the open work tasks.
 - **Dark and light themes**, Ubuntu's ten accent colours (or none), and a task text size (Ctrl + / Ctrl -,
   110% by default) that scales only the checklist.
@@ -64,6 +67,7 @@ it. See [docs/SETUP.md](docs/SETUP.md) for details, updating, uninstalling and t
 | Ctrl + / Ctrl - / Ctrl 0 | task text larger / smaller / back to 110% |
 | Ctrl B / Ctrl I | bold / italic in notes |
 | Double-click a note tile (or F2) | rename it |
+| Double-click a sticky note (or Enter when it is focused) | edit it; Esc or a click elsewhere stops |
 
 Pasting several lines into the list (a Markdown list, for example) creates one item per line and keeps
 `[ ]` / `[x]` checkboxes and indentation.
@@ -78,6 +82,7 @@ Everything is stored as plain JSON in your home folder, outside the project, so 
 | --- | --- |
 | Lists and rough notes, one file per day | `~/.local/share/daily-planner/days/YYYY-MM-DD.json` |
 | Saved notes (titled tiles) | `~/.local/share/daily-planner/notes.json` |
+| Sticky notes | `~/.local/share/daily-planner/stickies.json` |
 | Settings | `~/.config/daily-planner/settings.json` |
 | Window size, last reminder, freeze log | `~/.local/state/daily-planner/` |
 

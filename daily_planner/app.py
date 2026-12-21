@@ -140,6 +140,7 @@ class Bridge:
             "openDataFolder": self.open_data_folder,
             "saveNote": lambda p: {"note": store.save_note(p.get("note"))},
             "deleteNote": lambda p: {"deleted": store.delete_note(p.get("id"))},
+            "saveStickies": lambda p: {"stickies": store.save_stickies(p.get("stickies"))},
             "copyText": self.copy_text,
         }
         threading.Thread(target=self._work, name="bridge", daemon=True).start()
@@ -152,6 +153,7 @@ class Bridge:
             "settings": store.load_settings(),
             "systemAccent": self._window.system_accent,
             "notes": store.load_notes(),
+            "stickies": store.load_stickies(),
             "reminder": reminders.status(),
             "dataDir": paths.display(paths.days_dir()),
             **store.overview(),
