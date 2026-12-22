@@ -38,7 +38,7 @@
     theme: $('theme'), zoom: $('zoom'), zoomValue: $('zoom-value'), accents: $('accents'), accentName: $('accent-name'),
     notesEditor: $('notes-editor'), noteList: $('note-list'), noteName: $('note-name'),
     noteWrap: $('note-wrap'), noteBold: $('note-bold'), noteItalic: $('note-italic'), noteCopy: $('note-copy'), noteDelete: $('note-delete'),
-    boardGrid: $('board-grid'), boardHint: $('board-hint'),
+    boardGrid: $('board-grid'),
     workBtn: $('mode-work'), personalBtn: $('mode-personal'), toggle: $('mode-toggle'),
     calMonth: $('cal-month'), calPrev: $('cal-prev'), calNext: $('cal-next'), calToday: $('cal-today'),
     calWeekdays: $('cal-weekdays'), calGrid: $('cal-grid'),
@@ -775,7 +775,6 @@
     add.innerHTML = ADD_SVG; // static markup
     frag.appendChild(add);
     ui.boardGrid.replaceChildren(frag);
-    renderBoardHint();
   }
 
   function stickyCard(s) {
@@ -793,10 +792,6 @@
     x.innerHTML = STICKY_X_SVG; // static markup
     card.append(text, x);
     return card;
-  }
-
-  function renderBoardHint() {
-    ui.boardHint.textContent = state.stickies.length ? 'Double-click to edit' : 'Click + to add a note';
   }
 
   /** The text as typed: line breaks kept, nothing else. */
@@ -842,7 +837,6 @@
     if (s.fresh && !s.text.trim()) {
       state.stickies = state.stickies.filter((x) => x !== s);
       card.remove(); // not a full re-render: a click that caused this blur must still land
-      renderBoardHint();
       return;
     }
     s.fresh = false;
@@ -865,7 +859,6 @@
     const [s] = state.stickies.splice(at, 1);
     const card = cardFor(id);
     if (card) card.remove();
-    renderBoardHint();
     if (s.fresh && !s.text.trim()) return; // an empty new note was never saved
     saveStickiesSoon(0);
     showStatus('Note removed', UNDO_MS, {

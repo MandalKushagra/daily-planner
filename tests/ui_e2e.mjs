@@ -168,7 +168,7 @@ async function main() {
     assert.deepEqual(rows.slice(0, 4).map((r) => r[2]), [true, true, true, true]);
     const strikeAnimations = () => page.eval(`document.getAnimations().filter(a => a.transitionProperty === 'clip-path').length`);
     assert.ok(await strikeAnimations() >= 3, 'the strike animates on the parent and its sub-points');
-    await sleep(550);
+    await page.eval(`Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})))`); // however slow the machine is
     assert.deepEqual(await page.eval(`[...document.querySelectorAll('.item.done .strike')].map(s => getComputedStyle(s).clipPath)`),
       ['inset(0px)', 'inset(0px)', 'inset(0px)', 'inset(0px)'], 'done lines end fully struck');
     assert.equal(await page.eval(`getComputedStyle(document.querySelector('.item.done .strike')).textDecorationLine`), 'line-through');
@@ -387,7 +387,6 @@ async function main() {
     const boardStored = () => page.eval('(window.__standIn.stickies || []).map(s => s.text)');
     const editing = () => page.eval(`(() => { const c = document.querySelector('#board-grid .sticky.editing'); return c ? c.dataset.id : null; })()`);
     assert.deepEqual(await stickies(), []);
-    assert.equal(await page.eval('document.getElementById("board-hint").textContent'), 'Click + to add a note');
 
     // + adds a note with the cursor in it; Esc stops editing and it is saved
     await page.click('#board-grid .sticky.add');
@@ -399,7 +398,6 @@ async function main() {
     assert.equal(await page.eval('document.activeElement.classList.contains("sticky")'), true, 'focus stays on the note');
     await sleep(600);
     assert.deepEqual(await boardStored(), ['Call the vendor']);
-    assert.equal(await page.eval('document.getElementById("board-hint").textContent'), 'Double-click to edit');
 
     // a new note left empty disappears; a single click does not edit
     await page.click('#board-grid .sticky.add');
@@ -411,7 +409,7 @@ async function main() {
     // double-click edits in place
     await page.dblclick('#board-grid .sticky:first-child .sticky-text', 30, 24);
     assert.ok(await editing(), 'double-click starts editing');
-    await page.key('End');
+    await page.key('End', { ctrl: true }); // end of the note, not of its first wrapped line
     await page.type(' today');
     await page.click('#title');
     await sleep(600);
@@ -448,11 +446,11 @@ async function main() {
     await sleep(150);
     assert.equal((await stickies()).length, 2, 'sticky notes do not change with the day');
     await page.click('#cal-today');
-    for (let i = 0; i < 6; i++) { await page.click('#board-grid .sticky.add'); await page.type(`note ${i}`); await page.key('Escape'); }
+    for (let i = 0; i < 8; i++) { await page.click('#board-grid .sticky.add'); await page.type(`note ${i}`); await page.key('Escape'); }
     assert.equal(await page.eval(`(() => { const g = document.getElementById('board-grid'); return g.scrollHeight > g.clientHeight; })()`), true, 'the board scrolls');
     assert.equal(await page.eval(`(() => { const g = document.getElementById('board-grid'); const r = g.lastElementChild.getBoundingClientRect(), b = g.getBoundingClientRect(); return r.bottom <= b.bottom + 1; })()`), true, 'a new note scrolls into view');
     await sleep(600);
-    assert.equal((await boardStored()).length, 8);
+    assert.equal((await boardStored()).length, 10);
 
     // keyboard: Enter on a focused note edits it
     await page.eval(`document.querySelector('#board-grid .sticky:first-child').focus()`);

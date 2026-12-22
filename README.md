@@ -25,7 +25,7 @@ taken from Ubuntu's own palette.
 - **Notes** in two columns. *Rough notes* belong to the day (a new day starts empty). Saved notes are tiles
   with a title, the same on every day: click a tile to open it, the dashed `+` tile to add one, double-click
   a title to rename it. Bold, italic, word wrap, and a copy button for the open note.
-- **Sticky board** under the notes: short notes in a three-column grid, the same on every day. The dashed `+`
+- **Sticky board** under the notes: short notes in a four-column grid, the same on every day. The dashed `+`
   card adds one, double-click edits it in place, the small `×` removes it (with Undo for a few seconds). Every
   note is the same size; longer text fades out at the bottom.
 - **Reminders** every 1 to 5 hours within your work hours, listing the open work tasks.
