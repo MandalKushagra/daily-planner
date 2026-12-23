@@ -39,7 +39,7 @@
         reminders: { enabled: true, every_hours: 3, from: '10:00', to: '19:00' },
         appearance: {
           theme: query.get('theme') === 'light' ? 'light' : 'dark',
-          list_zoom: Number(query.get('zoom')) || 1.1,
+          text_zoom: Number(query.get('zoom')) || 1,
           accent: query.get('accent') || null,
         },
         notes: { wrap: true },

@@ -29,8 +29,10 @@ DEFAULT_REMINDERS = {"enabled": True, "every_hours": 3, "from": "10:00", "to": "
 THEMES = ("dark", "light")
 # Ubuntu's accent colours (Yaru), plus "mono" for no accent. None means: follow the system accent.
 ACCENTS = ("mono", "orange", "bark", "sage", "olive", "viridian", "prussiangreen", "blue", "purple", "magenta", "red")
-DEFAULT_APPEARANCE = {"theme": "dark", "list_zoom": 1.1, "accent": None}
+DEFAULT_APPEARANCE = {"theme": "dark", "text_zoom": 1.0, "accent": None}
 ZOOM_RANGE = (0.7, 2.0)
+# Older settings stored the size with 110% as the normal size ("list_zoom", and before that "zoom").
+LEGACY_ZOOM_BASE = 1.1
 DEFAULT_NOTES = {"wrap": True}
 MAX_NOTE = 200_000
 _TAG_RE = re.compile(r"<[^>]*>")
@@ -370,10 +372,15 @@ def normalize_settings(raw) -> dict:
     look = raw.get("appearance") if isinstance(raw, dict) else None
     look = look if isinstance(look, dict) else {}
     theme = look.get("theme") if look.get("theme") in THEMES else DEFAULT_APPEARANCE["theme"]
-    # list_zoom scales the task list only. Older settings had "zoom" for the whole window; it carries over.
-    zoom = look.get("list_zoom", look.get("zoom", DEFAULT_APPEARANCE["list_zoom"]))
+    # text_zoom scales the task list, the open note and the sticky-note text (100% = the normal size).
+    # Older settings counted 110% as normal; they carry over so the text keeps the size it had.
+    zoom = look.get("text_zoom")
+    if zoom is None:
+        legacy = look.get("list_zoom", look.get("zoom"))
+        valid = isinstance(legacy, (int, float)) and not isinstance(legacy, bool) and legacy == legacy
+        zoom = legacy / LEGACY_ZOOM_BASE if valid else DEFAULT_APPEARANCE["text_zoom"]
     if isinstance(zoom, bool) or not isinstance(zoom, (int, float)) or zoom != zoom:
-        zoom = DEFAULT_APPEARANCE["list_zoom"]
+        zoom = DEFAULT_APPEARANCE["text_zoom"]
     zoom = round(min(max(float(zoom), ZOOM_RANGE[0]), ZOOM_RANGE[1]), 2)
     accent = look.get("accent") if look.get("accent") in ACCENTS else None
     notes = raw.get("notes") if isinstance(raw, dict) else None
@@ -386,7 +393,7 @@ def normalize_settings(raw) -> dict:
             "from": start,
             "to": end,
         },
-        "appearance": {"theme": theme, "list_zoom": zoom, "accent": accent},
+        "appearance": {"theme": theme, "text_zoom": zoom, "accent": accent},
         "notes": {"wrap": wrap if isinstance(wrap, bool) else DEFAULT_NOTES["wrap"]},
     }
 

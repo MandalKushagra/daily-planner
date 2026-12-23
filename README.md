@@ -29,8 +29,8 @@ taken from Ubuntu's own palette.
   card adds one, double-click edits it in place, the small `×` removes it (with Undo for a few seconds). Every
   note is the same size; longer text fades out at the bottom.
 - **Reminders** every 1 to 5 hours within your work hours, listing the open work tasks.
-- **Dark and light themes**, Ubuntu's ten accent colours (or none), and a task text size (Ctrl + / Ctrl -,
-  110% by default) that scales only the checklist.
+- **Dark and light themes**, Ubuntu's ten accent colours (or none), and a text size (Ctrl + / Ctrl -)
+  for the checklist, the open note and sticky-note text; calendar, progress and cards keep their size.
 - **Local only.** No account, no network, no telemetry.
 
 ## Requirements
@@ -64,7 +64,7 @@ it. See [docs/SETUP.md](docs/SETUP.md) for details, updating, uninstalling and t
 | Ctrl T | tags |
 | Alt Shift Up / Down | move a line with its sub-points |
 | Ctrl Z / Ctrl Shift Z | undo / redo |
-| Ctrl + / Ctrl - / Ctrl 0 | task text larger / smaller / back to 110% |
+| Ctrl + / Ctrl - / Ctrl 0 | text larger / smaller / back to 100% |
 | Ctrl B / Ctrl I | bold / italic in notes |
 | Double-click a note tile (or F2) | rename it |
 | Double-click a sticky note (or Enter when it is focused) | edit it; Esc or a click elsewhere stops |

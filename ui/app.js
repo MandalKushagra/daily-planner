@@ -18,9 +18,11 @@
   const CHECK_SVG = '<svg viewBox="0 0 12 12" aria-hidden="true"><path class="tick" d="M2.6 6.2 4.9 8.5 9.4 3.6"/><path class="dash" d="M3 6h6"/></svg>';
 
   const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
-  // Task text size (the left side only). Ctrl 0 goes back to the default.
+  // Text size (Ctrl + / Ctrl -): the task list, the open note and sticky-note text. Calendar, progress
+  // and the note tiles keep their size. 100% is the normal size; Ctrl 0 goes back to it.
   const ZOOM_STEPS = [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
-  const ZOOM_DEFAULT = 1.1;
+  const ZOOM_DEFAULT = 1;
+  const TASK_BASE = 1.1; // at 100% the task list is drawn at 1.1x its base sizes (the old 110%)
   // Ubuntu's accent colours (Yaru); keep in step with ACCENT_COLORS in daily_planner/app.py.
   const ACCENTS = [
     ['mono', 'Mono', null], ['orange', 'Orange', '#E95420'], ['bark', 'Bark', '#787859'], ['sage', 'Sage', '#657B69'],
@@ -1324,7 +1326,7 @@
     ui.nextReminder.textContent = reminderText();
     const a = state.settings.appearance;
     for (const b of ui.theme.querySelectorAll('button')) b.classList.toggle('on', b.dataset.theme === a.theme);
-    ui.zoomValue.textContent = Math.round(a.list_zoom * 100) + '%';
+    ui.zoomValue.textContent = Math.round(a.text_zoom * 100) + '%';
     const current = accentId();
     if (!ui.accents.children.length) {
       ui.accents.replaceChildren(...ACCENTS.map(([id, name, hex]) => {
@@ -1368,13 +1370,15 @@
     renderStats();
   }
 
-  /** Theme, accent and task text size on the page. The window frame follows from the Python side. */
+  /** Theme, accent and text size on the page. The window frame follows from the Python side. */
   function applyAppearance() {
     const root = document.documentElement;
     root.dataset.theme = state.settings.appearance.theme;
-    const z = String(state.settings.appearance.list_zoom);
+    const tz = state.settings.appearance.text_zoom;
+    const z = String(Math.round(tz * TASK_BASE * 1000) / 1000);
     if (root.style.getPropertyValue('--z') !== z) {
-      root.style.setProperty('--z', z);
+      root.style.setProperty('--z', z);           // task list
+      root.style.setProperty('--tz', String(tz)); // note and sticky-note text
       if (state.ready) autosizeAll();
     }
     const entry = ACCENTS.find(([id]) => id === accentId()) || ACCENTS[1];
@@ -1389,12 +1393,12 @@
   }
 
   function zoomBy(direction) {
-    const current = state.settings.appearance.list_zoom;
+    const current = state.settings.appearance.text_zoom;
     let next = ZOOM_DEFAULT;
     if (direction > 0) next = ZOOM_STEPS.find((z) => z > current + 0.001) || ZOOM_STEPS[ZOOM_STEPS.length - 1];
     else if (direction < 0) next = ZOOM_STEPS.slice().reverse().find((z) => z < current - 0.001) || ZOOM_STEPS[0];
-    showStatus(`Tasks ${Math.round(next * 100)}%`, 1500);
-    if (next !== current) saveSettings({ appearance: { list_zoom: next } });
+    showStatus(`Text ${Math.round(next * 100)}%`, 1500);
+    if (next !== current) saveSettings({ appearance: { text_zoom: next } });
   }
 
   function onZoomKey(e) {
@@ -1611,7 +1615,7 @@
     state.today = boot.today;
     state.clockDay = todayISO();
     state.settings = boot.settings;
-    state.settings.appearance = Object.assign({ theme: 'dark', list_zoom: ZOOM_DEFAULT, accent: null }, state.settings.appearance);
+    state.settings.appearance = Object.assign({ theme: 'dark', text_zoom: ZOOM_DEFAULT, accent: null }, state.settings.appearance);
     state.settings.notes = Object.assign({ wrap: true }, state.settings.notes);
     state.systemAccent = boot.systemAccent || 'orange';
     state.notes = (Array.isArray(boot.notes) ? boot.notes : []).map((n) => ({ id: n.id, title: n.title || '', html: n.html || '' }));

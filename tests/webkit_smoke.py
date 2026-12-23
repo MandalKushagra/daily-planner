@@ -77,7 +77,7 @@ const order = [...document.querySelector('.top-row').children, document.querySel
 const t0 = performance.now();
 await window.Bridge.call('reminderStatus');   // made slow on purpose (see SLOW_STATUS)
 const slowCallMs = performance.now() - t0;
-const look = await window.Bridge.call('saveSettings', { settings: Object.assign({}, s.settings, { appearance: { theme: 'light', list_zoom: 1.25 } }) });
+const look = await window.Bridge.call('saveSettings', { settings: Object.assign({}, s.settings, { appearance: { theme: 'light', text_zoom: 1.25 } }) });
 document.documentElement.dataset.theme = look.settings.appearance.theme;
 return JSON.stringify({
   native: window.Bridge.native,
@@ -178,10 +178,15 @@ class SmokeApp(dt_app.Application):
         win = self.window
         snap = Gtk.Snapshot()
         Gtk.WidgetPaintable.new(win).snapshot(snap, win.get_width(), win.get_height())
-        try:
-            win.get_renderer().render_texture(snap.to_node(), None).save_to_png(SHOT)
-        except GLib.Error as exc:
-            self.failed = "snapshot: " + exc.message
+        node = snap.to_node()
+        if node is None:
+            # nothing drawn yet (the compositor may not have shown the window); the screenshot is optional
+            print("note: the window had not been drawn, so no screenshot was taken")
+        else:
+            try:
+                win.get_renderer().render_texture(node, None).save_to_png(SHOT)
+            except GLib.Error as exc:
+                self.failed = "snapshot: " + exc.message
         win.close()  # goes through the normal close path (flush, window size)
         GLib.timeout_add(2500, lambda: (self.quit(), False)[1])
         return False
@@ -233,7 +238,7 @@ def main() -> int:
         problems.append("theme from the page did not reach the window")
     if r["nativeZoom"] != 1.0:
         problems.append("the whole window is zoomed; only the task list should be")
-    if json.loads((Path(HOME) / "config" / "settings.json").read_text())["appearance"] != {"theme": "light", "list_zoom": 1.25, "accent": None}:
+    if json.loads((Path(HOME) / "config" / "settings.json").read_text())["appearance"] != {"theme": "light", "text_zoom": 1.25, "accent": None}:
         problems.append("appearance was not saved to settings.json")
     if [(n["title"], n["html"]) for n in store.load_notes()] != [("Keep", "Keep <b>this</b>")]:
         problems.append("saved note did not reach notes.json")

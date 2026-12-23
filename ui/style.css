@@ -64,7 +64,8 @@
   /* Accent (set from the menu; "mono" means the text colour). --on-accent is text drawn on it. */
   --accent: var(--fg);
   --on-accent: var(--bg);
-  --z: 1.1;
+  --z: 1.1;   /* task list scale: text size x 1.1 */
+  --tz: 1;    /* note and sticky-note text scale: the text size */
 }
 
 * { box-sizing: border-box; }
@@ -156,7 +157,7 @@ html.ready body, html.ready .item, html.ready .check, html.ready .drawer, html.r
 .link { color: var(--fg-2); border-bottom: 1px solid var(--line-2); padding-bottom: 2px; }
 .link:hover { color: var(--fg); border-color: var(--fg-3); }
 
-/* --z is the task-size setting (Ctrl + / Ctrl -). It scales the date and the list only. */
+/* --z follows the text-size setting (Ctrl + / Ctrl -); it scales the date and the list. */
 .heading { margin: calc(40px * var(--z)) 0 calc(30px * var(--z)); flex: none; }
 .eyebrow { color: var(--fg-3); font-size: calc(var(--label) * var(--z)); }
 .title {
@@ -336,7 +337,9 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 .right {
   display: grid;
   grid-template-rows: auto repeat(3, 1fr);  /* 1fr = minmax(auto, 1fr): equal, but never below a part's minimum */
+  grid-template-columns: minmax(0, 1fr);    /* never wider than the panel: wide content scrolls in its own box */
   min-width: 0;
+  overflow-x: hidden;
   min-height: 0;
   overflow-y: auto;
   padding: 18px 44px 22px;
@@ -488,6 +491,7 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 .notes {
   display: flex;
   gap: 22px;
+  min-width: 0;
   padding: 18px 0 16px;
   border-top: 1px solid var(--line);
 }
@@ -598,13 +602,13 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 
 .note-pane { min-height: 0; }
 .notes-editor {
-  --note-line: 22px;
+  --note-line: calc(22px * var(--tz));
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
   margin-top: 12px;
-  overflow: auto;
-  font-size: 13px;
+  overflow: auto;   /* with Wrap off, long lines scroll sideways here, not the whole panel */
+  font-size: calc(13px * var(--tz));
   font-weight: 300;
   line-height: var(--note-line);
   /* faint ruled lines, like a notebook page; they scroll with the text */
@@ -627,6 +631,7 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 /* ------------------------------------------------------------ sticky board */
 
 .board {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   padding-top: 18px;
@@ -668,7 +673,7 @@ html.ready .strike { transition: clip-path 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
   height: 100%;
   padding: 14px 30px 14px 16px;
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--tz));   /* the text follows the text size; the card does not */
   font-weight: 300;
   line-height: 1.6;
   color: var(--fg);

@@ -128,19 +128,23 @@ class StoreTests(IsolatedHome):
         self.assertEqual(fixed["reminders"], {"enabled": True, "every_hours": 3, "from": "10:00", "to": "19:00"})
 
     def test_appearance_settings(self):
-        self.assertEqual(store.load_settings()["appearance"], {"theme": "dark", "list_zoom": 1.1, "accent": None})
-        saved = store.save_settings({"appearance": {"theme": "light", "list_zoom": 1.25, "accent": "prussiangreen"}})
-        self.assertEqual(saved["appearance"], {"theme": "light", "list_zoom": 1.25, "accent": "prussiangreen"})
+        self.assertEqual(store.load_settings()["appearance"], {"theme": "dark", "text_zoom": 1.0, "accent": None})
+        saved = store.save_settings({"appearance": {"theme": "light", "text_zoom": 1.25, "accent": "prussiangreen"}})
+        self.assertEqual(saved["appearance"], {"theme": "light", "text_zoom": 1.25, "accent": "prussiangreen"})
         self.assertEqual(saved["reminders"], store.DEFAULT_REMINDERS, "other sections keep their defaults")
-        for bad, expected in ((9, 2.0), (0.1, 0.7), (float("nan"), 1.1), ("2", 1.1), (True, 1.1)):
-            fixed = store.normalize_settings({"appearance": {"theme": "neon", "list_zoom": bad, "accent": "pink"}})["appearance"]
-            self.assertEqual(fixed, {"theme": "dark", "list_zoom": expected, "accent": None})
+        for bad, expected in ((9, 2.0), (0.1, 0.7), (float("nan"), 1.0), ("2", 1.0), (True, 1.0)):
+            fixed = store.normalize_settings({"appearance": {"theme": "neon", "text_zoom": bad, "accent": "pink"}})["appearance"]
+            self.assertEqual(fixed, {"theme": "dark", "text_zoom": expected, "accent": None})
 
-    def test_old_window_zoom_becomes_task_zoom(self):
-        old = {"appearance": {"theme": "dark", "zoom": 1.25, "accent": "blue"}, "notes": {"wrap": False, "mode": "saved"}}
-        new = store.normalize_settings(old)
-        self.assertEqual(new["appearance"], {"theme": "dark", "list_zoom": 1.25, "accent": "blue"})
-        self.assertEqual(new["notes"], {"wrap": False}, "the old Rough/Saved mode is dropped")
+    def test_old_zoom_settings_keep_their_size(self):
+        # 110% used to be the normal size; it is now 100%
+        for old, expected in (({"list_zoom": 1.1}, 1.0), ({"list_zoom": 1.4}, 1.27), ({"zoom": 1.1}, 1.0), ({"list_zoom": "x"}, 1.0)):
+            got = store.normalize_settings({"appearance": dict(old, theme="dark", accent="blue")})["appearance"]
+            self.assertEqual(got, {"theme": "dark", "text_zoom": expected, "accent": "blue"}, old)
+        new = store.normalize_settings({"appearance": {"text_zoom": 1.2, "list_zoom": 1.1}})["appearance"]
+        self.assertEqual(new["text_zoom"], 1.2, "the new key wins")
+        self.assertEqual(store.normalize_settings({"notes": {"wrap": False, "mode": "saved"}})["notes"], {"wrap": False},
+                         "the old Rough/Saved mode is dropped")
 
     def test_notes_settings(self):
         self.assertEqual(store.load_settings()["notes"], {"wrap": True})

@@ -282,23 +282,27 @@ async function main() {
     assert.match(await classes('2026-11-25'), /has/, 'the 25th now shows a dot');
     assert.deepEqual(await page.eval(`window.__standIn.days['2026-11-25'].lists.work.map(i => i.text)`), ['Plan for the 25th']);
 
-    // zoom keys scale the task list only (default 110%)
+    // text size: tasks, the open note and sticky text; 100% is the normal size (tasks at 15px x 1.1)
     const fontSize = (sel) => page.eval(`parseFloat(getComputedStyle(document.querySelector('${sel}')).fontSize)`);
-    const zoom = () => page.eval('window.app.state().settings.appearance.list_zoom');
-    assert.equal(await zoom(), 1.1);
-    const before = { task: await fontSize('.item .text'), cal: await fontSize('.cal-day'), note: await fontSize('#notes-editor') };
-    assert.ok(Math.abs(before.task - 16.5) < 0.01, 'tasks start at 110% (15px x 1.1)');
+    const zoom = () => page.eval('window.app.state().settings.appearance.text_zoom');
+    const near = (a, b) => Math.abs(a - b) < 0.02;
+    assert.equal(await zoom(), 1);
+    const before = { task: await fontSize('.item .text'), cal: await fontSize('.cal-day'), note: await fontSize('#notes-editor'),
+      tile: await fontSize('#note-list .tile') };
+    assert.ok(near(before.task, 16.5), 'tasks at 100% are the old 110% size: ' + before.task);
+    assert.ok(near(before.note, 13), 'note text at 100%: ' + before.note);
     await page.key('=', { ctrl: true });
     await page.key('=', { ctrl: true });
-    assert.equal(await zoom(), 1.4);
-    assert.equal(await page.eval('document.getElementById("status").textContent'), 'Tasks 140%');
-    assert.ok(Math.abs(await fontSize('.item .text') - 21) < 0.01, 'task text grew');
+    assert.equal(await zoom(), 1.25);
+    assert.equal(await page.eval('document.getElementById("status").textContent'), 'Text 125%');
+    assert.ok(near(await fontSize('.item .text'), 16.5 * 1.25), 'task text grew');
+    assert.ok(near(await fontSize('#notes-editor'), 13 * 1.25), 'note text grew');
     assert.equal(await fontSize('.cal-day'), before.cal, 'calendar unchanged');
-    assert.equal(await fontSize('#notes-editor'), before.note, 'notes unchanged');
+    assert.equal(await fontSize('#note-list .tile'), before.tile, 'note tiles unchanged');
     await page.key('-', { ctrl: true });
-    assert.equal(await page.eval('window.__standIn.settings.appearance.list_zoom'), 1.25);
+    assert.equal(await page.eval('window.__standIn.settings.appearance.text_zoom'), 1.1);
     await page.key('0', { ctrl: true });
-    assert.equal(await zoom(), 1.1, 'Ctrl 0 goes back to 110%');
+    assert.equal(await zoom(), 1, 'Ctrl 0 goes back to 100%');
 
     // notes: the day's rough notes, and saved notes shown as tiles
     const noteText = () => page.eval('document.getElementById("notes-editor").innerText.trim()');
@@ -452,6 +456,18 @@ async function main() {
     await sleep(600);
     assert.equal((await boardStored()).length, 10);
 
+    // the text size changes sticky text, not the card
+    const card = () => page.eval(`(() => { const c = document.querySelector('#board-grid .sticky:not(.add)');
+      return [c.offsetHeight, parseFloat(getComputedStyle(c.querySelector('.sticky-text')).fontSize)]; })()`);
+    const [cardH, stickyFont] = await card();
+    assert.ok(near(stickyFont, 12.5));
+    await page.key('=', { ctrl: true });
+    await page.key('=', { ctrl: true });
+    const [cardH2, stickyFont2] = await card();
+    assert.equal(cardH2, cardH, 'cards keep their size');
+    assert.ok(near(stickyFont2, 12.5 * 1.25), 'sticky text grew: ' + stickyFont2);
+    await page.key('0', { ctrl: true });
+
     // keyboard: Enter on a focused note edits it
     await page.eval(`document.querySelector('#board-grid .sticky:first-child').focus()`);
     await page.key('Enter');
@@ -475,6 +491,18 @@ async function main() {
     await page.click('#note-wrap');
     assert.equal(await page.eval('document.getElementById("notes-editor").classList.contains("nowrap")'), true);
     assert.equal(await page.eval('window.__standIn.settings.notes.wrap'), false);
+    // with Wrap off, a long line scrolls inside the note only; the rest of the right half stays put
+    await page.eval(`(() => { const ed = document.getElementById('notes-editor'); ed.focus();
+      const sel = getSelection(); sel.selectAllChildren(ed); sel.collapseToEnd(); })()`);
+    await page.type(' ' + 'a-very-long-unbroken-command-line-'.repeat(12));
+    const overflow = await page.eval(`(() => { const r = document.querySelector('.right'), ed = document.getElementById('notes-editor');
+      return { panel: r.scrollWidth - r.clientWidth, editor: ed.scrollWidth > ed.clientWidth,
+        switchVisible: document.getElementById('mode-personal').getBoundingClientRect().right <= r.getBoundingClientRect().right }; })()`);
+    assert.deepEqual(overflow, { panel: 0, editor: true, switchVisible: true }, 'only the note scrolls sideways');
+    await page.click('#note-wrap');
+    assert.equal(await page.eval(`(() => { const ed = document.getElementById('notes-editor'); return ed.scrollWidth > ed.clientWidth; })()`), false,
+      'with Wrap on there is no sideways scroll');
+    await page.click('#note-wrap');
     await page.eval(`(() => { const ed = document.getElementById('notes-editor'); ed.focus();
       const dt = new DataTransfer(); dt.setData('text/html', '<h1 style="color:red">Big</h1><script>x()</script>'); dt.setData('text/plain', ' pasted');
       ed.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
