@@ -41,7 +41,7 @@
       </div>
     </div>
 
-    <div class="column">
+    <div class="top-row">
       <section class="progress" aria-label="Progress">
         <div class="ring" aria-hidden="true">
           <svg viewBox="0 0 120 120">
@@ -71,23 +71,33 @@
         <div class="cal-weekdays" id="cal-weekdays" aria-hidden="true"></div>
         <div class="cal-grid" id="cal-grid"></div>
       </section>
+    </div>
 
-      <section class="notes" aria-label="Notes">
+    <section class="notes" aria-label="Notes">
+      <div class="note-list" id="note-list" role="listbox" aria-label="Notes"></div>
+      <div class="note-pane">
         <div class="notes-head">
-          <div class="switch" role="group" aria-label="Notes">
-            <button class="switch-label" id="notes-rough" type="button">Rough</button>
-            <button class="toggle" id="notes-toggle" type="button" role="switch" aria-checked="false" aria-label="Saved notes"><span></span></button>
-            <button class="switch-label" id="notes-saved" type="button">Saved</button>
-          </div>
+          <div class="note-name" id="note-name"></div>
           <div class="notes-tools" role="toolbar" aria-label="Formatting">
             <button class="tool" id="note-wrap" type="button" aria-pressed="true">Wrap</button>
             <button class="tool bold" id="note-bold" type="button" aria-pressed="false" aria-label="Bold">B</button>
             <button class="tool italic" id="note-italic" type="button" aria-pressed="false" aria-label="Italic">I</button>
+            <button class="tool icon" id="note-copy" type="button" aria-label="Copy note" title="Copy note">
+              <svg viewBox="0 0 14 14" aria-hidden="true"><rect x="4.5" y="4.5" width="7" height="7.5" rx="1.2"/><path d="M9.5 2.5H3.7a1.2 1.2 0 0 0-1.2 1.2v6"/></svg>
+            </button>
+            <button class="tool" id="note-delete" type="button" hidden>Delete</button>
           </div>
         </div>
-        <div class="notes-editor" id="notes-editor" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Notes"></div>
-      </section>
-    </div>
+        <div class="notes-editor" id="notes-editor" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Note"></div>
+      </div>
+    </section>
+
+    <section class="board" aria-label="Sticky notes">
+      <div class="board-head">
+        <span class="board-title">Sticky notes</span>
+      </div>
+      <div class="board-grid" id="board-grid" role="list" aria-label="Sticky notes"></div>
+    </section>
   </aside>
 
   <div class="scrim" id="scrim"></div>
@@ -112,7 +122,7 @@
       </div>
       <div class="swatches" id="accents" role="radiogroup" aria-label="Accent colour"></div>
       <div class="setting">
-        <span class="setting-name">Size</span>
+        <span class="setting-name">Text</span>
         <div class="choices" id="zoom" role="group" aria-label="Text size">
           <button type="button" data-zoom="-1" aria-label="Smaller">&minus;</button>
           <span class="setting-value" id="zoom-value">100%</span>
@@ -124,7 +134,7 @@
 
     <section class="drawer-section">
       <h2 class="drawer-title">Reminders</h2>
-      <p class="note">Work list only. The personal list never notifies.</p>
+      <p class="note">Work list only. The personal list never notifies. During Do Not Disturb they go quietly to the notification list.</p>
       <div class="setting">
         <span class="setting-name">Every</span>
         <div class="choices" id="every" role="group" aria-label="Remind every">
@@ -156,15 +166,18 @@
         <dt>Ctrl T</dt><dd>Tags</dd>
         <dt>Alt Shift Up / Down</dt><dd>Move</dd>
         <dt>Ctrl Z / Ctrl Shift Z</dt><dd>Undo / redo</dd>
-        <dt>Ctrl + / Ctrl &minus;</dt><dd>Zoom</dd>
-        <dt>Ctrl 0</dt><dd>Reset zoom</dd>
+        <dt>Ctrl + / Ctrl &minus;</dt><dd>Text size</dd>
+        <dt>Ctrl 0</dt><dd>Text back to 100%</dd>
         <dt>Ctrl B / Ctrl I</dt><dd>Bold / italic in notes</dd>
+        <dt>Double-click a note</dt><dd>Rename</dd>
+        <dt>Double-click a sticky</dt><dd>Edit</dd>
+        <dt>Esc</dt><dd>Stop editing a sticky</dd>
       </dl>
     </section>
 
     <section class="drawer-section">
       <h2 class="drawer-title">Data</h2>
-      <p class="note">Plain JSON: one file per day (lists and rough notes), saved notes in notes.json.</p>
+      <p class="note">Plain JSON: one file per day (lists and rough notes), saved notes in notes.json, sticky notes in stickies.json.</p>
       <div class="setting">
         <span class="setting-value path" id="data-dir"></span>
         <button class="link" id="open-data" type="button">Open</button>

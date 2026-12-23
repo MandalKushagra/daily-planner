@@ -128,18 +128,28 @@ class StoreTests(IsolatedHome):
         self.assertEqual(fixed["reminders"], {"enabled": True, "every_hours": 3, "from": "10:00", "to": "19:00"})
 
     def test_appearance_settings(self):
-        self.assertEqual(store.load_settings()["appearance"], {"theme": "dark", "zoom": 1.0, "accent": None})
-        saved = store.save_settings({"appearance": {"theme": "light", "zoom": 1.25, "accent": "prussiangreen"}})
-        self.assertEqual(saved["appearance"], {"theme": "light", "zoom": 1.25, "accent": "prussiangreen"})
+        self.assertEqual(store.load_settings()["appearance"], {"theme": "dark", "text_zoom": 1.0, "accent": None})
+        saved = store.save_settings({"appearance": {"theme": "light", "text_zoom": 1.25, "accent": "prussiangreen"}})
+        self.assertEqual(saved["appearance"], {"theme": "light", "text_zoom": 1.25, "accent": "prussiangreen"})
         self.assertEqual(saved["reminders"], store.DEFAULT_REMINDERS, "other sections keep their defaults")
-        for bad, expected in ((9, 3.0), (0.1, 0.5), (float("nan"), 1.0), ("2", 1.0), (True, 1.0)):
-            fixed = store.normalize_settings({"appearance": {"theme": "neon", "zoom": bad, "accent": "pink"}})["appearance"]
-            self.assertEqual(fixed, {"theme": "dark", "zoom": expected, "accent": None})
+        for bad, expected in ((9, 2.0), (0.1, 0.7), (float("nan"), 1.0), ("2", 1.0), (True, 1.0)):
+            fixed = store.normalize_settings({"appearance": {"theme": "neon", "text_zoom": bad, "accent": "pink"}})["appearance"]
+            self.assertEqual(fixed, {"theme": "dark", "text_zoom": expected, "accent": None})
+
+    def test_old_zoom_settings_keep_their_size(self):
+        # 110% used to be the normal size; it is now 100%
+        for old, expected in (({"list_zoom": 1.1}, 1.0), ({"list_zoom": 1.4}, 1.27), ({"zoom": 1.1}, 1.0), ({"list_zoom": "x"}, 1.0)):
+            got = store.normalize_settings({"appearance": dict(old, theme="dark", accent="blue")})["appearance"]
+            self.assertEqual(got, {"theme": "dark", "text_zoom": expected, "accent": "blue"}, old)
+        new = store.normalize_settings({"appearance": {"text_zoom": 1.2, "list_zoom": 1.1}})["appearance"]
+        self.assertEqual(new["text_zoom"], 1.2, "the new key wins")
+        self.assertEqual(store.normalize_settings({"notes": {"wrap": False, "mode": "saved"}})["notes"], {"wrap": False},
+                         "the old Rough/Saved mode is dropped")
 
     def test_notes_settings(self):
-        self.assertEqual(store.load_settings()["notes"], {"wrap": True, "mode": "rough"})
-        self.assertEqual(store.save_settings({"notes": {"wrap": False, "mode": "saved"}})["notes"], {"wrap": False, "mode": "saved"})
-        self.assertEqual(store.normalize_settings({"notes": {"wrap": "no", "mode": "x"}})["notes"], {"wrap": True, "mode": "rough"})
+        self.assertEqual(store.load_settings()["notes"], {"wrap": True})
+        self.assertEqual(store.save_settings({"notes": {"wrap": False}})["notes"], {"wrap": False})
+        self.assertEqual(store.normalize_settings({"notes": {"wrap": "no"}})["notes"], {"wrap": True})
 
     def test_rough_notes_belong_to_the_day(self):
         store.save_day({"date": "2026-11-26", "lists": {"work": [item(0, "")]}, "notes": "Call at <b>4</b>"})
@@ -150,19 +160,92 @@ class StoreTests(IsolatedHome):
         self.assertFalse((paths.days_dir() / "2026-11-28.json").exists(), "blank notes do not create a file")
         self.assertEqual(store.normalize_day({"notes": 42}, "2026-11-26")["notes"], "")
 
-    def test_saved_notes(self):
-        self.assertEqual(store.load_saved_note(), "")
-        store.save_saved_note("")
-        self.assertFalse((paths.data_dir() / "notes.json").exists())
-        store.save_saved_note("<b>Links</b><div>wiki</div>")
-        self.assertEqual(store.load_saved_note(), "<b>Links</b><div>wiki</div>")
-        with self.assertRaises(ValueError):
-            store.save_saved_note(None)
+    def test_saved_notes_create_update_delete(self):
+        self.assertEqual(store.load_notes(), [])
+        a = store.save_note({"id": "n1", "title": "  Useful\ncommands ", "html": "<div>git log</div>"})
+        self.assertEqual((a["title"], a["html"]), ("Useful commands", "<div>git log</div>"))
+        store.save_note({"id": "n2", "title": "Links"})
+        updated = store.save_note({"id": "n1", "html": "<div>git status</div>"})
+        self.assertEqual(updated["title"], "Useful commands", "a missing field keeps its value")
+        self.assertEqual(updated["created_at"], a["created_at"])
+        self.assertEqual([(n["id"], n["title"]) for n in store.load_notes()], [("n1", "Useful commands"), ("n2", "Links")])
+        self.assertTrue(store.delete_note("n2"))
+        self.assertFalse(store.delete_note("n2"))
+        self.assertEqual([n["id"] for n in store.load_notes()], ["n1"])
+        on_disk = json.loads((paths.data_dir() / "notes.json").read_text())
+        self.assertEqual(on_disk["version"], 2)
+        self.assertEqual(oct((paths.data_dir() / "notes.json").stat().st_mode & 0o777), "0o600")
+
+    def test_saved_notes_reject_bad_ids(self):
+        for bad in (None, "", "../x", "a b", 42):
+            with self.assertRaises(ValueError):
+                store.save_note({"id": bad, "title": "x"})
+            with self.assertRaises(ValueError):
+                store.delete_note(bad)
+
+    def test_old_single_saved_note_becomes_one_tile(self):
+        paths.data_dir().mkdir(parents=True, exist_ok=True)
+        old = {"version": 1, "saved": "<b>DB</b><div>host</div>", "updated_at": "2026-12-01T10:00:00+05:30"}
+        (paths.data_dir() / "notes.json").write_text(json.dumps(old))
+        notes = store.load_notes()
+        self.assertEqual([(n["title"], n["html"]) for n in notes], [("Saved notes", "<b>DB</b><div>host</div>")])
+        self.assertEqual(json.loads((paths.data_dir() / "notes.v1.json").read_text()), old, "the old file is kept")
+        self.assertEqual(store.load_notes(), notes, "converted once; the id stays the same")
+
+    def test_old_blank_saved_note_gives_no_tile(self):
+        paths.data_dir().mkdir(parents=True, exist_ok=True)
+        (paths.data_dir() / "notes.json").write_text(json.dumps({"version": 1, "saved": "<div><br></div>"}))
+        self.assertEqual(store.load_notes(), [])
 
     def test_last_reminder_round_trip(self):
         when = datetime(2026, 11, 26, 13, 0, 5)
         store.save_last_reminder(when)
         self.assertEqual(store.load_last_reminder(), when)
+
+
+class StickyTests(IsolatedHome):
+    def test_empty_board_writes_no_file(self):
+        self.assertEqual(store.load_stickies(), [])
+        self.assertEqual(store.save_stickies([]), [])
+        self.assertFalse((paths.data_dir() / "stickies.json").exists())
+
+    def test_order_text_and_times(self):
+        first = store.save_stickies([{"id": "s1", "text": "Call\r\nvendor"}, {"id": "s2", "text": "Standup"}])
+        self.assertEqual([(s["id"], s["text"]) for s in first], [("s1", "Call\nvendor"), ("s2", "Standup")])
+        again = store.save_stickies([{"id": "s2", "text": "Standup 10:30"}, {"id": "s1", "text": "Call\nvendor"}])
+        self.assertEqual([s["id"] for s in again], ["s2", "s1"], "board order is kept")
+        s1_before = next(s for s in first if s["id"] == "s1")
+        s1_after = next(s for s in again if s["id"] == "s1")
+        self.assertEqual(s1_after["updated_at"], s1_before["updated_at"], "unchanged text keeps its time")
+        self.assertEqual(s1_after["created_at"], s1_before["created_at"])
+        self.assertEqual(store.load_stickies(), again)
+        path = paths.data_dir() / "stickies.json"
+        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(json.loads(path.read_text())["version"], 1)
+
+    def test_removing_the_last_note_keeps_an_empty_file(self):
+        store.save_stickies([{"id": "s1", "text": "x"}])
+        self.assertEqual(store.save_stickies([]), [])
+        self.assertEqual(store.load_stickies(), [])
+
+    def test_bad_input(self):
+        for bad in (None, "x", {"id": "s1"}):
+            with self.assertRaises(ValueError):
+                store.save_stickies(bad)
+        for bad in ([{"id": "../x", "text": "a"}], [{"text": "no id"}], [{"id": "s1"}, {"id": "s1"}]):
+            with self.assertRaises(ValueError):
+                store.save_stickies(bad)
+        with self.assertRaises(ValueError):
+            store.save_stickies([{"id": f"s{i}", "text": ""} for i in range(store.MAX_STICKIES + 1)])
+        long = store.save_stickies([{"id": "s1", "text": "y" * 5000}])
+        self.assertEqual(len(long[0]["text"]), store.MAX_STICKY_TEXT)
+
+    def test_unreadable_entries_are_skipped_on_load(self):
+        paths.data_dir().mkdir(parents=True, exist_ok=True)
+        (paths.data_dir() / "stickies.json").write_text(json.dumps({"version": 1, "notes": [
+            {"id": "ok", "text": "fine"}, {"id": "bad id", "text": "x"}, "junk", {"id": "ok", "text": "dup"}, {"id": "n2", "text": 7},
+        ]}))
+        self.assertEqual([(s["id"], s["text"]) for s in store.load_stickies()], [("ok", "fine"), ("n2", "")])
 
 
 class ReminderTests(IsolatedHome):

@@ -64,7 +64,8 @@ This removes the command, menu entry, icon and timer. Your lists and settings st
 
 **No reminder notifications.**
 Reminders only fire within your work hours, only for the work list, and only when something is open.
-Do Not Disturb hides them as pop-ups (they still appear in the list under the clock). Check what each run did:
+Do Not Disturb hides them as pop-ups on purpose (they still appear in the list under the clock). Check what
+each run did:
 
 ```sh
 systemctl --user list-timers daily-planner-remind.timer   # is the timer active, when is the next check
@@ -82,6 +83,9 @@ it elsewhere, clone into a path without spaces.
 **A message about the WebKit sandbox.** Ubuntu 24.04 blocks the user namespaces that WebKit's sandbox uses for
 apps without their own AppArmor profile. The app detects this and runs without that sandbox; it only ever
 loads its own files from `ui/`.
+
+**The window stops responding.** Look in `~/.local/state/daily-planner/freezes.log`; each entry says when
+it happened and which part of the app was busy (no task or note text).
 
 **Something looks wrong in the interface.** Start it with the web inspector enabled and check the console:
 

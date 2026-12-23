@@ -77,7 +77,7 @@ class Page {
   async key(key, mods = {}) {
     const KEYS = {
       Enter: [13, 'Enter', '\r'], Tab: [9, 'Tab'], Backspace: [8, 'Backspace'], Delete: [46, 'Delete'],
-      ArrowUp: [38, 'ArrowUp'], ArrowDown: [40, 'ArrowDown'], Escape: [27, 'Escape'], Home: [36, 'Home'],
+      ArrowUp: [38, 'ArrowUp'], ArrowDown: [40, 'ArrowDown'], Escape: [27, 'Escape'], Home: [36, 'Home'], End: [35, 'End'],
       d: [68, 'KeyD'], z: [90, 'KeyZ'], t: [84, 'KeyT'], '=': [187, 'Equal'], '-': [189, 'Minus'], 0: [48, 'Digit0'],
       b: [66, 'KeyB'], i: [73, 'KeyI'],
     };
@@ -90,10 +90,24 @@ class Page {
     await this.send('Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
   }
   type(text) { return this.send('Input.insertText', { text }); }
-  async click(selector) {
-    const box = await this.eval(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  async point(selector, dx, dy) {
+    return this.eval(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.scrollIntoView({ block: 'nearest' });
+      const r = el.getBoundingClientRect(); return [r.x + ${dx == null ? 'r.width / 2' : dx}, r.y + ${dy == null ? 'r.height / 2' : dy}]; })()`);
+  }
+  async click(selector, dx, dy) {
+    const [x, y] = await this.point(selector, dx, dy);
     for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
-      await this.send('Input.dispatchMouseEvent', { type, x: box[0], y: box[1], button: 'left', clickCount: 1 });
+      await this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    }
+  }
+  /** A real double-click: two press/release pairs, the second with clickCount 2. */
+  async dblclick(selector, dx, dy) {
+    const [x, y] = await this.point(selector, dx, dy);
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    for (const clickCount of [1, 2]) {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount });
+      }
     }
   }
   list(mode = 'work') {
@@ -154,7 +168,7 @@ async function main() {
     assert.deepEqual(rows.slice(0, 4).map((r) => r[2]), [true, true, true, true]);
     const strikeAnimations = () => page.eval(`document.getAnimations().filter(a => a.transitionProperty === 'clip-path').length`);
     assert.ok(await strikeAnimations() >= 3, 'the strike animates on the parent and its sub-points');
-    await sleep(550);
+    await page.eval(`Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})))`); // however slow the machine is
     assert.deepEqual(await page.eval(`[...document.querySelectorAll('.item.done .strike')].map(s => getComputedStyle(s).clipPath)`),
       ['inset(0px)', 'inset(0px)', 'inset(0px)', 'inset(0px)'], 'done lines end fully struck');
     assert.equal(await page.eval(`getComputedStyle(document.querySelector('.item.done .strike')).textDecorationLine`), 'line-through');
@@ -268,18 +282,32 @@ async function main() {
     assert.match(await classes('2026-11-25'), /has/, 'the 25th now shows a dot');
     assert.deepEqual(await page.eval(`window.__standIn.days['2026-11-25'].lists.work.map(i => i.text)`), ['Plan for the 25th']);
 
-    // zoom keys
+    // text size: tasks, the open note and sticky text; 100% is the normal size (tasks at 15px x 1.1)
+    const fontSize = (sel) => page.eval(`parseFloat(getComputedStyle(document.querySelector('${sel}')).fontSize)`);
+    const zoom = () => page.eval('window.app.state().settings.appearance.text_zoom');
+    const near = (a, b) => Math.abs(a - b) < 0.02;
+    assert.equal(await zoom(), 1);
+    const before = { task: await fontSize('.item .text'), cal: await fontSize('.cal-day'), note: await fontSize('#notes-editor'),
+      tile: await fontSize('#note-list .tile') };
+    assert.ok(near(before.task, 16.5), 'tasks at 100% are the old 110% size: ' + before.task);
+    assert.ok(near(before.note, 13), 'note text at 100%: ' + before.note);
     await page.key('=', { ctrl: true });
     await page.key('=', { ctrl: true });
-    assert.equal(await page.eval('window.app.state().settings.appearance.zoom'), 1.25);
-    assert.equal(await page.eval('document.getElementById("status").textContent'), 'Zoom 125%');
+    assert.equal(await zoom(), 1.25);
+    assert.equal(await page.eval('document.getElementById("status").textContent'), 'Text 125%');
+    assert.ok(near(await fontSize('.item .text'), 16.5 * 1.25), 'task text grew');
+    assert.ok(near(await fontSize('#notes-editor'), 13 * 1.25), 'note text grew');
+    assert.equal(await fontSize('.cal-day'), before.cal, 'calendar unchanged');
+    assert.equal(await fontSize('#note-list .tile'), before.tile, 'note tiles unchanged');
     await page.key('-', { ctrl: true });
-    assert.equal(await page.eval('window.__standIn.settings.appearance.zoom'), 1.1);
+    assert.equal(await page.eval('window.__standIn.settings.appearance.text_zoom'), 1.1);
     await page.key('0', { ctrl: true });
-    assert.equal(await page.eval('window.app.state().settings.appearance.zoom'), 1);
+    assert.equal(await zoom(), 1, 'Ctrl 0 goes back to 100%');
 
-    // notes: Rough belongs to the day, Saved is the same on every day
+    // notes: the day's rough notes, and saved notes shown as tiles
     const noteText = () => page.eval('document.getElementById("notes-editor").innerText.trim()');
+    const tiles = () => page.eval(`[...document.querySelectorAll('#note-list .tile')].map(t => (t.classList.contains('open') ? '>' : '') + (t.dataset.action || t.textContent))`);
+    assert.deepEqual(await tiles(), ['>Rough notes', 'add']);
     await page.click('#notes-editor');
     await page.type('Call vendor at');
     await page.key('b', { ctrl: true });
@@ -290,22 +318,191 @@ async function main() {
     assert.equal(await page.eval('document.getElementById("note-italic").getAttribute("aria-pressed")'), 'true');
     await sleep(600);
     assert.match(await page.eval(`window.__standIn.days['${TODAY}'].notes`), /^Call vendor at<b> 4pm<\/b><i> maybe<\/i>$/);
-    await page.click('#notes-toggle');
-    assert.equal(await noteText(), '', 'saved notes start empty');
-    await page.click('#notes-editor');
-    await page.type('Team wiki link');
+
+    // + makes a tile with its title field active; Enter moves on to the note
+    await page.click('#note-list .tile.add');
+    assert.equal(await page.eval('document.activeElement.className'), 'tile-input');
+    assert.equal(await noteText(), '', 'a new note starts empty');
+    await page.type('Team links');
+    await page.key('Enter');
+    assert.equal(await page.eval('document.activeElement.id'), 'notes-editor');
+    await page.type('wiki and dashboards');
+    await sleep(600);
+    assert.deepEqual(await tiles(), ['Rough notes', '>Team links', 'add']);
+    assert.equal(await page.eval('document.getElementById("note-name").textContent'), 'Team links');
+    let stored = await page.eval('window.__standIn.notes.map(n => [n.title, n.html])');
+    assert.deepEqual(stored, [['Team links', 'wiki and dashboards']]);
+
+    // an untouched new tile disappears when you leave it
+    await page.click('#note-list .tile.add');
+    await page.click('#note-list .tile[data-note="rough"]');
+    assert.deepEqual(await tiles(), ['>Rough notes', 'Team links', 'add']);
+
+    // saved notes stay open across days; rough notes are per day
+    await page.click('#note-list .tile:nth-child(2)');
     await page.click(cell('2026-11-25'));
     await sleep(150);
-    assert.equal(await noteText(), 'Team wiki link', 'saved notes stay when the day changes');
-    await page.click('#notes-rough');
-    assert.equal(await noteText(), '', "the 25th has its own (empty) rough notes");
+    assert.equal(await noteText(), 'wiki and dashboards', 'a saved note stays open when the day changes');
+    await page.click('#note-list .tile[data-note="rough"]');
+    assert.equal(await noteText(), '', 'the 25th has its own (empty) rough notes');
     await page.click('#cal-today');
     await sleep(150);
     assert.equal(await noteText(), 'Call vendor at 4pm maybe');
-    assert.equal(await page.eval('window.__standIn.savedNote'), 'Team wiki link');
+
+    // double-click renames; Escape keeps the old title
+    const second = '#note-list .tile:nth-child(2)';
+    const box = await page.eval(`(() => { const r = document.querySelector('${second}').getBoundingClientRect(); return [r.x + 20, r.y + r.height / 2]; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent', { type, x: box[0], y: box[1], button: 'left', clickCount: 1 });
+    }
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent', { type, x: box[0], y: box[1], button: 'left', clickCount: 2 });
+    }
+    assert.equal(await page.eval('document.activeElement.className'), 'tile-input', 'double-click opens the title field');
+    await page.type('Team');
+    await page.key('Escape');
+    assert.deepEqual(await tiles(), ['Rough notes', '>Team links', 'add']);
+    await page.eval(`document.querySelector('${second}').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await page.eval(`document.querySelector('.tile-input').select()`);
+    await page.type('Links');
+    await page.key('Enter');
+    await sleep(600);
+    assert.deepEqual(await tiles(), ['Rough notes', '>Links', 'add']);
+    stored = await page.eval('window.__standIn.notes.map(n => [n.title, n.html])');
+    assert.deepEqual(stored, [['Links', 'wiki and dashboards']], 'renaming keeps the text');
+
+    // copy puts the open note on the clipboard as plain text
+    await page.click('#note-copy');
+    await sleep(100);
+    assert.equal(await page.eval('document.getElementById("status").textContent'), 'Copied');
+
+    // delete needs a second click
+    await page.click('#note-delete');
+    assert.equal(await page.eval('document.getElementById("note-delete").textContent'), 'Confirm');
+    assert.equal((await page.eval('window.__standIn.notes')).length, 1, 'one click does not delete');
+    await page.click('#note-delete');
+    await sleep(100);
+    assert.deepEqual(await tiles(), ['>Rough notes', 'add']);
+    assert.deepEqual(await page.eval('window.__standIn.notes'), []);
+    assert.equal(await page.eval('document.getElementById("note-delete").hidden'), true, 'rough notes cannot be deleted');
+
+    // ---- sticky board
+    const stickies = () => page.eval(`[...document.querySelectorAll('#board-grid .sticky:not(.add)')].map(c => c.querySelector('.sticky-text').innerText)`);
+    const boardStored = () => page.eval('(window.__standIn.stickies || []).map(s => s.text)');
+    const editing = () => page.eval(`(() => { const c = document.querySelector('#board-grid .sticky.editing'); return c ? c.dataset.id : null; })()`);
+    assert.deepEqual(await stickies(), []);
+
+    // + adds a note with the cursor in it; Esc stops editing and it is saved
+    await page.click('#board-grid .sticky.add');
+    assert.ok(await editing(), 'the new note is in edit mode');
+    assert.equal(await page.eval('document.activeElement.className'), 'sticky-text');
+    await page.type('Call the vendor');
+    await page.key('Escape');
+    assert.equal(await editing(), null);
+    assert.equal(await page.eval('document.activeElement.classList.contains("sticky")'), true, 'focus stays on the note');
+    await sleep(600);
+    assert.deepEqual(await boardStored(), ['Call the vendor']);
+
+    // a new note left empty disappears; a single click does not edit
+    await page.click('#board-grid .sticky.add');
+    await page.click('#title');
+    assert.deepEqual(await stickies(), ['Call the vendor'], 'the empty new note is gone');
+    await page.click('#board-grid .sticky:first-child', 40, 30);
+    assert.equal(await editing(), null, 'one click does not start editing');
+
+    // double-click edits in place
+    await page.dblclick('#board-grid .sticky:first-child .sticky-text', 30, 24);
+    assert.ok(await editing(), 'double-click starts editing');
+    await page.key('End', { ctrl: true }); // end of the note, not of its first wrapped line
+    await page.type(' today');
+    await page.click('#title');
+    await sleep(600);
+    assert.deepEqual(await boardStored(), ['Call the vendor today']);
+
+    // multi-line text and plain-text paste; the note keeps its size
+    await page.click('#board-grid .sticky.add');
+    for (let i = 1; i <= 9; i++) { await page.type(`line ${i}`); await page.key('Enter'); }
+    await page.eval(`(() => { const dt = new DataTransfer(); dt.setData('text/html', '<b style="color:red">bold</b>'); dt.setData('text/plain', 'pasted');
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+    assert.doesNotMatch(await page.eval('document.activeElement.innerHTML'), /<b|style/, 'paste is plain text');
+    const noteSize = await page.eval(`(() => { const g = document.getElementById('board-grid'); const c = g.querySelector('.sticky.editing');
+      return [c.offsetHeight, parseFloat(getComputedStyle(g).gridAutoRows)]; })()`);
+    assert.equal(noteSize[0], noteSize[1], 'a long note does not grow');
+    await page.key('Escape');
+    await sleep(600);
+    const savedBoard = await boardStored();
+    assert.equal(savedBoard.length, 2);
+    assert.match(savedBoard[1], /^line 1\nline 2\n[\s\S]*line 9\npasted$/, 'line breaks are kept, trailing space trimmed');
+
+    // the x removes at once, with Undo
+    await page.click('#board-grid .sticky:first-child .sticky-x');
+    assert.deepEqual((await stickies()).length, 1);
+    assert.match(await page.eval('document.getElementById("status").textContent'), /^Note removed/);
+    await sleep(100);
+    assert.equal((await boardStored()).length, 1, 'removal is saved straight away');
+    await page.click('#status .status-action');
+    assert.deepEqual((await stickies())[0], 'Call the vendor today', 'Undo puts it back in its place');
+    await sleep(100);
+    assert.deepEqual((await boardStored())[0], 'Call the vendor today');
+
+    // the same notes on every day; the board scrolls once it is full
+    await page.click(cell('2026-11-25'));
+    await sleep(150);
+    assert.equal((await stickies()).length, 2, 'sticky notes do not change with the day');
+    await page.click('#cal-today');
+    for (let i = 0; i < 8; i++) { await page.click('#board-grid .sticky.add'); await page.type(`note ${i}`); await page.key('Escape'); }
+    assert.equal(await page.eval(`(() => { const g = document.getElementById('board-grid'); return g.scrollHeight > g.clientHeight; })()`), true, 'the board scrolls');
+    assert.equal(await page.eval(`(() => { const g = document.getElementById('board-grid'); const r = g.lastElementChild.getBoundingClientRect(), b = g.getBoundingClientRect(); return r.bottom <= b.bottom + 1; })()`), true, 'a new note scrolls into view');
+    await sleep(600);
+    assert.equal((await boardStored()).length, 10);
+
+    // the text size changes sticky text, not the card
+    const card = () => page.eval(`(() => { const c = document.querySelector('#board-grid .sticky:not(.add)');
+      return [c.offsetHeight, parseFloat(getComputedStyle(c.querySelector('.sticky-text')).fontSize)]; })()`);
+    const [cardH, stickyFont] = await card();
+    assert.ok(near(stickyFont, 12.5));
+    await page.key('=', { ctrl: true });
+    await page.key('=', { ctrl: true });
+    const [cardH2, stickyFont2] = await card();
+    assert.equal(cardH2, cardH, 'cards keep their size');
+    assert.ok(near(stickyFont2, 12.5 * 1.25), 'sticky text grew: ' + stickyFont2);
+    await page.key('0', { ctrl: true });
+
+    // keyboard: Enter on a focused note edits it
+    await page.eval(`document.querySelector('#board-grid .sticky:first-child').focus()`);
+    await page.key('Enter');
+    assert.ok(await editing(), 'Enter starts editing');
+    await page.key('Escape');
+
+    // at the maximized size the three parts are equal, the calendar fits, and the + tiles show
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1130, deviceScaleFactor: 1, mobile: false });
+    await sleep(300);
+    const layout = await page.eval(`(() => {
+      const parts = ['.top-row', '.notes', '.board'].map(s => document.querySelector('.right > ' + s).getBoundingClientRect());
+      const cal = document.querySelector('.calendar').getBoundingClientRect();
+      const list = document.getElementById('note-list').getBoundingClientRect(), add = document.querySelector('#note-list .tile.add').getBoundingClientRect();
+      return { heights: parts.map(p => Math.round(p.height)), calendarInside: cal.top >= parts[0].top && cal.bottom <= parts[0].bottom + 1,
+        addVisible: add.bottom <= list.bottom + 1, rightScrolls: document.querySelector('.right').scrollHeight > document.querySelector('.right').clientHeight };
+    })()`);
+    assert.ok(Math.max(...layout.heights) - Math.min(...layout.heights) <= 1, 'three equal parts: ' + layout.heights);
+    assert.deepEqual([layout.calendarInside, layout.addVisible, layout.rightScrolls], [true, true, false]);
+    await page.send('Emulation.clearDeviceMetricsOverride');
+    await sleep(200);
     await page.click('#note-wrap');
     assert.equal(await page.eval('document.getElementById("notes-editor").classList.contains("nowrap")'), true);
     assert.equal(await page.eval('window.__standIn.settings.notes.wrap'), false);
+    // with Wrap off, a long line scrolls inside the note only; the rest of the right half stays put
+    await page.eval(`(() => { const ed = document.getElementById('notes-editor'); ed.focus();
+      const sel = getSelection(); sel.selectAllChildren(ed); sel.collapseToEnd(); })()`);
+    await page.type(' ' + 'a-very-long-unbroken-command-line-'.repeat(12));
+    const overflow = await page.eval(`(() => { const r = document.querySelector('.right'), ed = document.getElementById('notes-editor');
+      return { panel: r.scrollWidth - r.clientWidth, editor: ed.scrollWidth > ed.clientWidth,
+        switchVisible: document.getElementById('mode-personal').getBoundingClientRect().right <= r.getBoundingClientRect().right }; })()`);
+    assert.deepEqual(overflow, { panel: 0, editor: true, switchVisible: true }, 'only the note scrolls sideways');
+    await page.click('#note-wrap');
+    assert.equal(await page.eval(`(() => { const ed = document.getElementById('notes-editor'); return ed.scrollWidth > ed.clientWidth; })()`), false,
+      'with Wrap on there is no sideways scroll');
+    await page.click('#note-wrap');
     await page.eval(`(() => { const ed = document.getElementById('notes-editor'); ed.focus();
       const dt = new DataTransfer(); dt.setData('text/html', '<h1 style="color:red">Big</h1><script>x()</script>'); dt.setData('text/plain', ' pasted');
       ed.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
